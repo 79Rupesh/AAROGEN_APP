@@ -1,0 +1,64 @@
+import uuid
+from datetime import datetime
+from typing import Optional, List
+from pydantic import BaseModel, EmailStr, Field, ConfigDict
+
+
+class RegisterRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128, description="Minimum 8 characters password")
+    full_name: str = Field(min_length=2, max_length=255)
+    phone_number: Optional[str] = Field(default=None, max_length=32)
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str
+    active_laboratory_id: Optional[uuid.UUID] = Field(default=None, description="Optional target laboratory context")
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in_seconds: int = 900  # 15 minutes
+    refresh_token: str
+    active_laboratory_id: Optional[uuid.UUID] = None
+
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: Optional[str] = None
+
+
+class PasswordResetRequest(BaseModel):
+    email: EmailStr
+
+
+class PasswordResetConfirm(BaseModel):
+    token: str
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class UserMembershipSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    laboratory_id: uuid.UUID
+    laboratory_name: str
+    laboratory_code: str
+    role: str
+    is_active: bool
+
+
+class UserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    email: str
+    full_name: str
+    phone_number: Optional[str] = None
+    is_active: bool
+    is_platform_admin: bool
+    is_doctor: bool = False
+    is_doctor_verified: bool = False
+    global_patient_id: Optional[uuid.UUID] = None
+    created_at: datetime
+    memberships: List[UserMembershipSummary] = []

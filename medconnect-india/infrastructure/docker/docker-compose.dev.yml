@@ -1,0 +1,64 @@
+# MedConnect India - Local Development Docker Compose Stack
+# Live Code Reloading, Debug Ports Exposed & Fast Iteration
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: medconnect_postgres_dev
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: medconnect_db
+      POSTGRES_USER: medconnect_admin
+      POSTGRES_PASSWORD: medconnect_admin_pw
+      POSTGRES_MIGRATOR_PASSWORD: migrator_dev_pw
+      POSTGRES_APP_PASSWORD: app_user_dev_pw
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata_dev:/var/lib/postgresql/data
+      - ./postgres/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+      - ./postgres/01-init-roles.sql:/docker-entrypoint-initdb.d/01-init-roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medconnect_admin -d medconnect_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+    container_name: medconnect_backend_dev
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ../../backend:/app
+    environment:
+      DATABASE_URL: "postgresql+psycopg://medconnect_app_user:app_user_dev_pw@postgres:5432/medconnect_db"
+      MIGRATION_DATABASE_URL: "postgresql+psycopg://medconnect_migrator:migrator_dev_pw@postgres:5432/medconnect_db"
+      SECRET_KEY: "dev-insecure-secret-key-change-in-production"
+      ENVIRONMENT: "development"
+      CORS_ORIGINS: '["http://localhost:3000", "http://127.0.0.1:3000"]'
+    ports:
+      - "8000:8000"
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+
+  frontend:
+    build:
+      context: ../../frontend
+      dockerfile: Dockerfile
+    container_name: medconnect_frontend_dev
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      NODE_ENV: development
+      NEXT_PUBLIC_API_URL: "http://localhost:8000/api/v1"
+    ports:
+      - "3000:3000"
+
+volumes:
+  pgdata_dev:

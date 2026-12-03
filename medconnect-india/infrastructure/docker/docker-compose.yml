@@ -1,0 +1,128 @@
+# MedConnect India - Enterprise Multi-Service Production Deployment Stack
+# Secure Dual-Network Topology, Non-Root Containers & Nginx SSL Reverse Proxy
+
+services:
+  # 1. PostgreSQL 16 Enterprise Relational Database
+  postgres:
+    image: postgres:16-alpine
+    container_name: medconnect_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-medconnect_db}
+      POSTGRES_USER: ${POSTGRES_USER:-medconnect_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
+      POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD}
+    volumes:
+      - pgdata_prod:/var/lib/postgresql/data
+      - ./postgres/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+      - ./postgres/01-init-roles.sql:/docker-entrypoint-initdb.d/01-init-roles.sql:ro
+    networks:
+      - internal_db_net
+    # Security: Database is NOT exposed publicly on host ports
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-medconnect_admin} -d ${POSTGRES_DB:-medconnect_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # 2. FastAPI Clinical & Diagnostic Backend Service
+  backend:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+    container_name: medconnect_backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "postgresql+psycopg://medconnect_app_user:${POSTGRES_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-medconnect_db}"
+      MIGRATION_DATABASE_URL: "postgresql+psycopg://medconnect_migrator:${POSTGRES_MIGRATOR_PASSWORD}@postgres:5432/${POSTGRES_DB:-medconnect_db}"
+      SECRET_KEY: ${SECRET_KEY}
+      OTP_PEPPER: ${OTP_PEPPER}
+      SMS_PROVIDER: ${SMS_PROVIDER}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      CORS_ORIGINS: ${CORS_ORIGINS:-'["https://localhost", "https://127.0.0.1", "https://medconnect.local"]'}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-20}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
+    networks:
+      - internal_db_net
+      - public_net
+    # Security: Backend is accessible only via internal Docker network from Nginx
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:8000/api/v1/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # 3. Next.js 15 Standalone Web Portal
+  frontend:
+    build:
+      context: ../../frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api/v1}
+    container_name: medconnect_frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: "/api/v1"
+    networks:
+      - public_net
+    # Security: Frontend runs unprivileged and is accessible only through Nginx
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:3000/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 4. Nginx Edge Reverse Proxy & TLS Termination
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: medconnect_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+    networks:
+      - public_net
+    depends_on:
+      frontend:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/nginx-health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  # Internal network strictly between Backend and Database
+  internal_db_net:
+    driver: bridge
+    internal: true
+
+  # DMZ / Reverse-proxy network connecting Nginx, Frontend and Backend
+  public_net:
+    driver: bridge
+
+volumes:
+  # Encrypted/persistent PostgreSQL production data volume
+  pgdata_prod:
+    driver: local

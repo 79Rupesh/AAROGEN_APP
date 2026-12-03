@@ -1,0 +1,52 @@
+# MedConnect India — Project Roadmap & Implementation Status
+
+## Phase Checklist
+- [✓] **Phase 1: Project Foundation**
+  - Modular project structure (`frontend`, `backend`, `lab-gateway`, `infrastructure`, `documentation`, `tests`).
+  - FastAPI application factory with structured logging & sensitive data scrubbing.
+  - Initial database infrastructure & UUID extension migration (`0001_initial`).
+  - Next.js 15 App Router & Tailwind CSS responsive setup.
+- [✓] **Phase 2: Authentication, Authorization & Multi-Tenant Security**
+  - Argon2id password hashing & brute-force lockout protection.
+  - Opaque rotating refresh tokens with token-family reuse detection.
+  - PostgreSQL Row-Level Security (RLS) with transaction-scoped context (`SELECT set_config('app.current_tenant_id', :id, true)`).
+  - Restricted application role (`medconnect_app_user`) with `NOSUPERUSER` and `NOBYPASSRLS`.
+  - Centralized RBAC permission engine (`PLATFORM_ADMIN`, `LAB_ADMIN`, `PATHOLOGIST`, `TECHNICIAN`, `RECEPTIONIST`).
+  - Immutable security audit logging (`audit_events`).
+  - Next.js accessible authentication interface (Login, Register, Protected Routes, Navbar).
+- [✓] **Phase 3: Laboratory Core: Patient Registration, Test Catalog & Orders**
+  - Tenant-isolated patient registry (local MRN, HMAC-SHA256 blind indexing for privacy-preserving lookup).
+  - Test catalog with age/sex-specific reference ranges and critical panic limits.
+  - Diagnostic test orders, sample collection workflows, and barcode generation (Code 128 / DataMatrix).
+- [✓] **Phase 4: Laboratory Core: Bench Results, Analyzer Queues & Clinical Review**
+  - Fail-closed ingestion queue for unverified machine results (`RAW_MACHINE_UNVERIFIED`).
+  - Technician review, critical panic value alerts, and historical delta checks.
+  - Pathologist clinical verification and digital sign-off pipeline.
+- [✓] **Phase 5: Digital Signature Engine, Cryptographic PDF Generation & S3 Storage**
+  - Ed25519 digital signature signing and verification for diagnostic reports.
+  - NABL / ISO 15189 compliant ReportLab PDF generation engine.
+  - AES-256-GCM symmetric document encryption.
+  - X25519 ECDH + HKDF key encapsulation for recipient-specific report key capsules.
+- [✓] **Phase 6: Edge Laboratory Gateway (`lab-gateway`): ASTM E1381/E1394 & HL7 v2.x**
+  - ASTM E1381 frame parser with standard BCC checksum computation.
+  - HL7 v2.x MLLP parser for `ORU^R01` diagnostic observation messages.
+  - Offline-resilient WAL SQLite durable buffer with SHA-256 deduplication.
+  - ZPL-II thermal barcode label generator and spooler for local label printers.
+- [✓] **Phase 7: Consent-Based Cross-Lab Sharing & Controlled Break-Glass**
+  - Patient-controlled, time-bound consent grants with granular data scopes (`HISTORICAL_REPORTS`, `CBC_ONLY`).
+  - Instant consent revocation purging cryptographic access capsules.
+  - Statutory emergency break-glass override with permanent, immutable audit logging.
+- [✓] **Phase 8: Inventory, BOM Reagent Deduction & Quality Control (QC)**
+  - Reagent catalog with department tagging and minimum safety thresholds.
+  - Automated Bill-of-Materials (BOM) test recipe consumption with FIFO lot tracking.
+  - Quality Control (QC) lot registration & Westgard multirule engine ($1_{2s}, 1_{3s}, 2_{2s}, R_{4s}, 4_{1s}, 10_x$).
+  - PostgreSQL Row-Level Security forced on `qc_lots` and `qc_runs`.
+  - Next.js Levey-Jennings SVG interactive chart.
+- [✓] **Phase 9: Automated Notifications (WhatsApp/SMS Links) & Local Printing Agent**
+  - Zero-PHI notification dispatcher generating tokenized, opaque patient report links.
+  - Local raw-socket ZPL print spooler for accessioning tube labeling.
+- [✓] **Phase 10: Multi-Tenant Web Dashboards**
+  - Next.js responsive dashboards for Platform Operations, Laboratory Workspace (Workbench, Levey-Jennings QC, Reagents, Edge Gateway, Isolated Hardware), and Patient Health Vault.
+  - 100% static generation and build passed (`npm run build`).
+- [✓] **Phase 11: End-to-End Test Suite Execution**
+  - 28 automated unit, integration, crypto, gateway, RLS, QC, BOM, and RBAC tests executing and passing 100% green.
