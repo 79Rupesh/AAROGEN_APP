@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { Check, Copy, KeyRound, Phone, ShieldAlert } from "lucide-react";
 
 export default function PatientRecoverPage() {
@@ -16,7 +17,6 @@ export default function PatientRecoverPage() {
   const [patientName, setPatientName] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const apiBaseUrl = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
   useEffect(() => {
     let timer: NodeJS.Timeout;
@@ -32,7 +32,7 @@ export default function PatientRecoverPage() {
     setIsLoading(true);
 
     try {
-      const res = await fetch(`${apiBaseUrl}/patients/otp/request`, {
+      const res = await apiFetch("/patients/otp/request", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -40,9 +40,8 @@ export default function PatientRecoverPage() {
           purpose: "ID_RECOVERY",
         }),
       });
-      const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.detail || "Failed to dispatch recovery code.");
+        throw new Error(await getApiErrorMessage(res, "OTP verification could not be started."));
       }
       setStep("OTP");
       setCooldown(60);
@@ -67,15 +66,15 @@ export default function PatientRecoverPage() {
         payload.legal_name_challenge = (challengeName || legalName).trim();
       }
 
-      const res = await fetch(`${apiBaseUrl}/patients/recover`, {
+      const res = await apiFetch("/patients/recover", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.detail || "Recovery failed.");
+        throw new Error(await getApiErrorMessage(res, "Patient ID recovery could not be completed."));
       }
+      const data = await res.json();
       if (data.found && data.permanent_patient_id) {
         setRecoveredId(data.permanent_patient_id);
         setPatientName(data.full_name || "Verified Patient");

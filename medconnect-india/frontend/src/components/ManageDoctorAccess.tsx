@@ -81,6 +81,7 @@ export function ManageDoctorAccess() {
     action: "approve" | "reject" | "revoke" | "share_keys";
     label: string;
   } | null>(null);
+  const [careConsentId, setCareConsentId] = useState<string | null>(null);
   const [vaultPassphrase, setVaultPassphrase] = useState("");
   const [vaultUnlockError, setVaultUnlockError] = useState<string | null>(null);
 
@@ -203,12 +204,16 @@ export function ManageDoctorAccess() {
 
     setActionBusyId(item.id);
     setFeedback(null);
-    setConfirmAction(null);
+    setCareConsentId(null);
+      setConfirmAction(null);
     setVaultPassphrase("");
 
     try {
       if (action !== "share_keys") {
-        const res = await apiFetch(`/consent/${item.id}/${action}`, { method: "POST" });
+        const res = await apiFetch(`/consent/${item.id}/${action}`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: action === "approve" ? JSON.stringify({ clinical_access: careConsentId === item.id }) : undefined,
+        });
         const data = await res.json();
         if (!res.ok) {
           throw new Error(data.detail || `Failed to ${action} consent.`);
@@ -298,6 +303,12 @@ export function ManageDoctorAccess() {
             <h3 className="text-lg font-bold text-slate-900">Confirm Consent &amp; Key Sharing</h3>
             <p className="text-sm text-slate-600">{confirmAction.label}</p>
 
+            {confirmAction.action === "approve" && confirmAction.item.requesting_doctor_verified && confirmAction.item.scope === "FULL_HISTORY" && (
+              <label className="flex items-start gap-3 rounded-xl border border-teal-200 p-3 text-sm">
+                <input type="checkbox" checked={careConsentId === confirmAction.item.id} onChange={e => setCareConsentId(e.target.checked ? confirmAction.item.id : null)} />
+                Also allow this doctor to record consultations, diagnoses and prescriptions and order tests at this laboratory until consent expires.
+              </label>
+            )}
             {(confirmAction.action === "approve" || confirmAction.action === "share_keys") && (
               <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs space-y-2">
                 <div className="flex items-center justify-between">
@@ -353,7 +364,8 @@ export function ManageDoctorAccess() {
               <button
                 type="button"
                 onClick={() => {
-                  setConfirmAction(null);
+                  setCareConsentId(null);
+      setConfirmAction(null);
                   setVaultPassphrase("");
                   setVaultUnlockError(null);
                 }}

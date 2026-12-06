@@ -92,7 +92,7 @@ async def add_reagent_lot(
     session: AsyncSession = Depends(get_db)
 ) -> ReagentLotResponse:
     # 1. Fetch reagent
-    r_stmt = select(ReagentItem).where(ReagentItem.id == reagent_id)
+    r_stmt = select(ReagentItem).where(ReagentItem.id == reagent_id).with_for_update()
     r_res = await session.execute(r_stmt)
     reagent = r_res.scalar_one_or_none()
     if not reagent:
@@ -125,7 +125,7 @@ async def consume_reagent(
     context: TenantContext = Depends(TenantSecurityDependency(Permission.ENTER_RESULT)),
     session: AsyncSession = Depends(get_db)
 ):
-    lot_stmt = select(ReagentLot).where(ReagentLot.id == data.lot_id)
+    lot_stmt = select(ReagentLot).where(ReagentLot.id == data.lot_id, ReagentLot.reagent_item_id == data.reagent_item_id).with_for_update()
     lot_res = await session.execute(lot_stmt)
     lot = lot_res.scalar_one_or_none()
     if not lot:

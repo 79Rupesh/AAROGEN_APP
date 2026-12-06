@@ -103,7 +103,7 @@ export const patientService = {
   },
 
   async getLaboratories(): Promise<LaboratorySummary[]> {
-    const res = await apiFetch(endpoints.laboratories.list);
+    const res = await apiFetch("/patients/sharing-laboratories");
     if (!res.ok) {
       throw new Error(await parseErrorDetail(res, "Unable to load verified laboratories."));
     }

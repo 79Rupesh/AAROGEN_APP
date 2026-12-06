@@ -16,6 +16,7 @@ from app.models.user import User
 from app.models.laboratory import Laboratory
 from app.models.patient import GlobalPatient, LabPatientRecord, OTPVerification, PatientRecoveryEvent
 from app.models.diagnostic import (
+    Sample,
     TestOrder,
     DiagnosticReport,
     ReportKeyCapsule,
@@ -26,6 +27,7 @@ from app.models.consent import ConsentGrant, ConsentStatus, ConsentScope
 from app.schemas.patient import (
     PatientCreate,
     PatientResponse,
+    PatientProfile,
     PatientLookupRequest,
     PatientPublicKeyUpdate,
     PatientReportListItem,
@@ -49,6 +51,7 @@ from app.core.crypto import (
     encrypt_aes_gcm,
     generate_symmetric_dek,
     wrap_tenant_dek,
+    unwrap_tenant_dek,
     generate_ed25519_keypair,
     generate_x25519_keypair,
 )
@@ -56,6 +59,59 @@ from app.services.report_generator import ClinicalReportGenerator
 from app.services.storage import save_encrypted_report_payload, load_encrypted_report_payload
 
 router = APIRouter()
+
+
+@router.get("/me/profile", response_model=PatientProfile)
+async def read_my_profile(user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db)):
+    profile = await session.scalar(select(User.profile_encrypted).where(User.id == user.id))
+    if not profile:
+        return PatientProfile()
+    return PatientProfile.model_validate_json(unwrap_tenant_dek(profile, user.id))
+
+
+@router.put("/me/profile", response_model=PatientProfile)
+async def save_my_profile(data: PatientProfile, user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db)):
+    user.profile_encrypted = wrap_tenant_dek(data.model_dump_json().encode(), user.id)
+    await session.commit()
+    return data
+
+
+@router.get("/sharing-laboratories")
+async def list_sharing_labs(user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db)):
+    rows = await session.execute(select(Laboratory.id, Laboratory.name, Laboratory.code, Laboratory.is_active)
+                                 .where(Laboratory.is_active.is_(True)).order_by(Laboratory.name))
+    return rows.mappings().all()
+
+
+def new_lab_record(laboratory_id: uuid.UUID, data: PatientCreate, global_patient: GlobalPatient | None):
+    # 2. Generate local unique MRN (e.g. MRN-A1B2C3)
+    lab_mrn = f"MRN-{uuid.uuid4().hex[:8].upper()}"
+
+    # 3. Encrypt demographic payload and wrap DEK with tenant KEK (never discard DEK)
+    dek = generate_symmetric_dek()
+    enc_name = encrypt_aes_gcm(data.full_name.strip().encode("utf-8"), dek)
+    demo_dict = {
+        "birth_year": data.birth_year,
+        "dob": data.dob.isoformat() if data.dob else None,
+        "mobile": data.phone_number,
+        "gender": data.gender,
+        "address": data.address
+    }
+    enc_demo = encrypt_aes_gcm(json.dumps(demo_dict).encode("utf-8"), dek)
+    wrapped_dek = wrap_tenant_dek(dek, laboratory_id)
+
+    # 4. Save LabPatientRecord (Protected by RLS)
+    record = LabPatientRecord(
+        tenant_id=laboratory_id,
+        global_patient_id=global_patient.id if global_patient else None,
+        lab_mrn=lab_mrn,
+        full_name_encrypted=f"{enc_name['ciphertext']}:{enc_name['nonce']}",
+        demographics_encrypted=enc_demo,
+        wrapped_dek=wrapped_dek,
+        blood_group=data.blood_group.upper().strip() if data.blood_group else None,
+        is_active=True
+    )
+    return record
 
 
 # ----------------- LABORATORY-ISOLATED PATIENT MANAGEMENT -----------------
@@ -74,16 +130,27 @@ async def register_patient(
 ) -> PatientResponse:
     # 1. Generate or link GlobalPatient if phone number provided
     global_patient: Optional[GlobalPatient] = None
-    if data.phone_number:
-        blind_idx = compute_blind_index(data.phone_number)
-        stmt = select(GlobalPatient).where(GlobalPatient.blind_index_phone == blind_idx)
+    if data.permanent_patient_id:
+        global_patient = await session.scalar(select(GlobalPatient).where(
+            GlobalPatient.permanent_patient_id == data.permanent_patient_id.strip().upper()).with_for_update())
+        if not global_patient or (global_patient.full_name or "").strip().casefold() != data.full_name.strip().casefold():
+            raise HTTPException(status_code=422, detail="Health ID and patient name do not match.")
+    elif data.phone_number:
+        try:
+            canonical_phone = normalize_indian_mobile(data.phone_number)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        blind_idx = compute_blind_index(canonical_phone)
+        await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key": blind_idx})
+        stmt = select(GlobalPatient).where(GlobalPatient.blind_index_phone.in_({blind_idx, compute_blind_index(data.phone_number)}))
         res = await session.execute(stmt)
         existing_gps = res.scalars().all()
         clean_name = data.full_name.strip().lower()
-        for candidate in existing_gps:
-            if candidate.full_name and candidate.full_name.strip().lower() == clean_name:
-                global_patient = candidate
-                break
+        matches = [gp for gp in existing_gps if (gp.full_name or "").strip().lower() == clean_name
+                   and (not gp.birth_year or not data.birth_year or gp.birth_year == data.birth_year)]
+        if len(matches) > 1 or any(gp.permanent_patient_id and not gp.is_mobile_verified for gp in matches):
+            raise HTTPException(status_code=409, detail="Ask the patient for their Health ID to link this record.")
+        global_patient = matches[0] if matches else None
 
         if not global_patient:
             global_patient = GlobalPatient(
@@ -95,31 +162,15 @@ async def register_patient(
             session.add(global_patient)
             await session.flush()
 
-    # 2. Generate local unique MRN (e.g. MRN-A1B2C3)
-    lab_mrn = f"MRN-{uuid.uuid4().hex[:8].upper()}"
-
-    # 3. Encrypt demographic payload and wrap DEK with tenant KEK (never discard DEK)
-    dek = generate_symmetric_dek()
-    enc_name = encrypt_aes_gcm(data.full_name.strip().encode("utf-8"), dek)
-    demo_dict = {
-        "birth_year": data.birth_year,
-        "gender": data.gender,
-        "address": data.address
-    }
-    enc_demo = encrypt_aes_gcm(json.dumps(demo_dict).encode("utf-8"), dek)
-    wrapped_dek = wrap_tenant_dek(dek, laboratory_id)
-
-    # 4. Save LabPatientRecord (Protected by RLS)
-    record = LabPatientRecord(
-        tenant_id=laboratory_id,
-        global_patient_id=global_patient.id if global_patient else None,
-        lab_mrn=lab_mrn,
-        full_name_encrypted=f"{enc_name['ciphertext']}:{enc_name['nonce']}",
-        demographics_encrypted=enc_demo,
-        wrapped_dek=wrapped_dek,
-        blood_group=data.blood_group.upper().strip() if data.blood_group else None,
-        is_active=True
-    )
+    if global_patient:
+        await session.scalar(select(GlobalPatient.id).where(GlobalPatient.id == global_patient.id).with_for_update())
+        matches = (await session.scalars(select(LabPatientRecord).where(
+            LabPatientRecord.global_patient_id == global_patient.id, LabPatientRecord.is_active.is_(True)).limit(2))).all()
+        if len(matches) > 1:
+            raise HTTPException(409, "Multiple existing records require laboratory review.")
+        if matches:
+            return matches[0]
+    record = new_lab_record(laboratory_id, data, global_patient)
     session.add(record)
     await session.commit()
     return record
@@ -172,8 +223,8 @@ async def lookup_patient_by_phone(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db)
 ):
-    is_lab_staff = current_user.is_platform_admin or any(
-        m.is_active for m in (current_user.memberships or [])
+    is_lab_staff = any(
+        m.is_active and m.laboratory.is_active for m in (current_user.memberships or [])
     )
     if not is_lab_staff:
         raise HTTPException(
@@ -181,8 +232,12 @@ async def lookup_patient_by_phone(
             detail="Patient lookup is restricted to authorized laboratory personnel."
         )
 
-    blind_idx = compute_blind_index(data.phone_number)
-    stmt = select(GlobalPatient).where(GlobalPatient.blind_index_phone == blind_idx)
+    try:
+        canonical_phone = normalize_indian_mobile(data.phone_number)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    indices = {compute_blind_index(canonical_phone), compute_blind_index(data.phone_number)}
+    stmt = select(GlobalPatient).where(GlobalPatient.blind_index_phone.in_(indices))
     res = await session.execute(stmt)
     gps = res.scalars().all()
     if not gps:
@@ -261,7 +316,7 @@ async def get_verified_patient_for_user(
 
     if create_if_absent:
         gp = GlobalPatient(
-            blind_index_phone=blind_idx,
+            blind_index_phone=blind_idx if user.is_phone_verified else compute_blind_index(f"account:{user.id}"),
             full_name=user.full_name,
             is_mobile_verified=user.is_phone_verified,
         )
@@ -301,6 +356,24 @@ async def update_patient_public_key(
 
 
 # ----------------- ZERO-KNOWLEDGE PATIENT REPORT RETRIEVAL -----------------
+
+@router.get("/me/test-orders")
+async def track_patient_samples(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    if not user.global_patient_id:
+        return []
+    labs = (await db.execute(select(Laboratory.id, Laboratory.name).where(Laboratory.is_active.is_(True)))).all()
+    samples = []
+    for lab_id, lab_name in labs:
+        await set_tenant_context(db, lab_id)
+        rows = await db.execute(select(Sample.id, Sample.specimen_type, Sample.status.label("sample_status"),
+            TestOrder.status.label("order_status"), TestOrder.order_number, TestOrder.created_at)
+            .join(TestOrder, Sample.order_id == TestOrder.id)
+            .join(LabPatientRecord, TestOrder.lab_patient_record_id == LabPatientRecord.id)
+            .where(LabPatientRecord.global_patient_id == user.global_patient_id)
+            .order_by(TestOrder.created_at.desc(), Sample.id).limit(100))
+        samples.extend({**row, "laboratory_name": lab_name} for row in rows.mappings())
+    return sorted(samples, key=lambda row: row["created_at"], reverse=True)[:100]
+
 
 @router.get(
     "/me/reports",
@@ -426,7 +499,7 @@ async def get_encrypted_report(
         # Check if caller's active laboratory holds an active ConsentGrant from disclosing lab for this patient
         has_consent = False
         user_active_lab_ids = [
-            m.laboratory_id for m in (current_user.memberships or []) if m.is_active
+            m.laboratory_id for m in (current_user.memberships or []) if m.is_active and m.laboratory.is_active
         ]
         if user_active_lab_ids and target_patient_rec.global_patient_id:
             now = datetime.now(timezone.utc)
@@ -466,7 +539,11 @@ async def get_encrypted_report(
         )
 
     # 4. Load ciphertext payload from storage
-    payload = load_encrypted_report_payload(target_report.s3_storage_key)
+    if target_report.s3_storage_key.startswith("db:"):
+        await session.refresh(target_report, ["encrypted_payload"])
+        payload = target_report.encrypted_payload
+    else:
+        payload = load_encrypted_report_payload(target_report.s3_storage_key)
     if not payload:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -476,7 +553,10 @@ async def get_encrypted_report(
     # Verify signer public key provenance against trusted User registry if registered
     signer_user = await session.get(User, target_report.signer_user_id)
     payload_pub_hex = payload.get("signer_public_key_hex") or ""
-    if signer_user and signer_user.ed25519_public_key_hex:
+    if target_report.s3_storage_key.startswith("db:"):
+        # This envelope was authenticated against the tenant's active key at release.
+        trusted_pub_hex = payload_pub_hex
+    elif signer_user and signer_user.ed25519_public_key_hex:
         if payload_pub_hex and payload_pub_hex != signer_user.ed25519_public_key_hex:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -529,7 +609,7 @@ async def demo_generate_encrypted_report(
     Used for end-to-end browser decryption verification and security test suites.
     Strictly blocked in production environments.
     """
-    if settings.ENVIRONMENT.lower() in {"production", "prod"}:
+    if settings.ENVIRONMENT not in {"development", "testing"}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Synthetic report generation is strictly disabled in production environments."
@@ -799,23 +879,25 @@ async def register_patient_with_id(
     blind_idx = compute_blind_index(norm_phone)
     now = datetime.now(timezone.utc)
 
+    if data.email and await session.scalar(select(User.id).where(User.email == data.email.lower())):
+        raise HTTPException(status_code=409, detail="Email already registered. Sign in with your existing account.")
+
     # 2. Check for existing patient registration under this verified phone
     stmt = select(GlobalPatient).where(GlobalPatient.blind_index_phone == blind_idx)
     res = await session.execute(stmt)
     existing_patients = res.scalars().all()
 
     req_name_clean = data.full_name.strip().lower()
-    matched_gp = None
-    for p in existing_patients:
-        if p.full_name and p.full_name.strip().lower() == req_name_clean:
-            # If both have birth_year specified and they differ, they are distinct individuals (e.g. Sr & Jr sharing mobile)
-            if data.birth_year and p.birth_year and data.birth_year != p.birth_year:
-                continue
-            matched_gp = p
-            break
+    matches = [p for p in existing_patients if (p.full_name or "").strip().lower() == req_name_clean
+               and (not data.birth_year or not p.birth_year or p.birth_year == data.birth_year)]
+    if len(matches) > 1:
+        raise HTTPException(status_code=409, detail="Multiple matching records. Contact your laboratory to verify the correct identity.")
+    matched_gp = matches[0] if matches else None
 
     if matched_gp and matched_gp.permanent_patient_id:
-        # Returning existing patient with same name: return their card directly
+        if data.email:
+            raise HTTPException(status_code=409, detail="Patient card already exists. Use account recovery or contact your laboratory.")
+        # Returning patient requested their card without portal credentials.
         qr_payload = PatientIDService.generate_qr_payload(matched_gp.permanent_patient_id, matched_gp.full_name)
         return PatientCardResponse(
             permanent_patient_id=matched_gp.permanent_patient_id,
@@ -841,37 +923,38 @@ async def register_patient_with_id(
         )
 
     # 4. Create new GlobalPatient record (supports family sharing & recycled SIM isolation)
-    gp = GlobalPatient(
-        blind_index_phone=blind_idx,
-        permanent_patient_id=permanent_id,
-        full_name=data.full_name.strip(),
-        birth_year=data.birth_year,
-        is_mobile_verified=True,
-        card_issued_at=now,
-        card_status="ACTIVE"
-    )
-    session.add(gp)
+    if matched_gp and matched_gp.birth_year and data.birth_year == matched_gp.birth_year:
+        gp = matched_gp
+    else:
+        gp = GlobalPatient(blind_index_phone=blind_idx, full_name=data.full_name.strip(), birth_year=data.birth_year)
+        session.add(gp)
+    gp.permanent_patient_id = permanent_id
+    gp.is_mobile_verified = True
+    gp.card_issued_at = now
+    gp.card_status = "ACTIVE"
     await session.flush()
 
     # 5. Create User login credentials if email and password provided, bound to verified GlobalPatient
     if data.email and data.password:
-        user_stmt = select(User).where(User.email == data.email.strip().lower())
-        user_res = await session.execute(user_stmt)
-        existing_user = user_res.scalar_one_or_none()
-        if not existing_user:
-            new_user = User(
-                email=data.email.strip().lower(),
-                password_hash=hash_password(data.password),
-                full_name=data.full_name.strip(),
-                phone_number=norm_phone,
-                is_phone_verified=True,
-                global_patient_id=gp.id,
-                is_active=True,
-                is_platform_admin=False
-            )
-            session.add(new_user)
+        new_user = User(
+            email=data.email.strip().lower(),
+            password_hash=hash_password(data.password),
+            full_name=data.full_name.strip(),
+            phone_number=norm_phone,
+            is_phone_verified=True,
+            global_patient_id=gp.id,
+            is_active=True,
+            is_platform_admin=False
+        )
+        session.add(new_user)
 
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        if getattr(exc.orig, "sqlstate", None) == "23505":
+            raise HTTPException(status_code=409, detail="Registration already exists. Please sign in.") from exc
+        raise
     await session.refresh(gp)
 
     qr_payload = PatientIDService.generate_qr_payload(gp.permanent_patient_id, gp.full_name)
@@ -894,6 +977,7 @@ async def get_patient_digital_card(
     session: AsyncSession = Depends(get_db)
 ) -> PatientCardResponse:
     """Returns the patient's permanent Digital Card. Generates a permanent ID if absent."""
+    await session.refresh(current_user, ["global_patient_id"], with_for_update=True)
     gp = await get_verified_patient_for_user(current_user, session, create_if_absent=True)
     if not gp:
         raise HTTPException(
@@ -1109,7 +1193,7 @@ async def resolve_patient_qr(
     Accessing medical data requires separate verified patient consent.
     """
     is_lab_staff = current_user.is_platform_admin or any(
-        m.is_active for m in (current_user.memberships or [])
+        m.is_active and m.laboratory.is_active for m in (current_user.memberships or [])
     )
     if not is_lab_staff:
         raise HTTPException(

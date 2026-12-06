@@ -3,7 +3,7 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import Body, APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -64,7 +64,7 @@ async def create_consent_grant(
         current_user.global_patient_id == data.global_patient_id
     )
 
-    active_memberships = [m for m in (current_user.memberships or []) if m.is_active]
+    active_memberships = [m for m in (current_user.memberships or []) if m.is_active and m.laboratory.is_active]
     clinical_lab_ids = [
         m.laboratory_id for m in active_memberships
         if m.role in {LaboratoryRole.LAB_ADMIN, LaboratoryRole.PATHOLOGIST}
@@ -82,9 +82,10 @@ async def create_consent_grant(
             if lab.id == data.requesting_tenant_id:
                 continue
             await set_tenant_context(session, lab.id)
-            rec_res = await session.execute(
-                select(LabPatientRecord.id).where(LabPatientRecord.global_patient_id == data.global_patient_id).limit(1)
-            )
+            records = select(LabPatientRecord.id).where(LabPatientRecord.global_patient_id == gp.id)
+            if data.order_id:
+                records = records.join(TestOrder).where(TestOrder.id == data.order_id)
+            rec_res = await session.execute(records.limit(1))
             if rec_res.scalar_one_or_none():
                 disclosing_lab = lab.id
                 break
@@ -110,6 +111,10 @@ async def create_consent_grant(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Cannot initiate consent: patient has no record in your laboratory"
             )
+        if data.order_id and not await session.scalar(select(TestOrder.id).join(LabPatientRecord).where(
+            TestOrder.id == data.order_id, LabPatientRecord.global_patient_id == gp.id
+        )):
+            raise HTTPException(status_code=404, detail="Order unavailable for this patient and laboratory.")
         initial_status = ConsentStatus.PENDING
     else:
         raise HTTPException(
@@ -205,7 +210,7 @@ async def list_my_consents(
                 .where(LabPatientRecord.global_patient_id == current_user.global_patient_id)
                 .order_by(DiagnosticReport.signed_at.desc())
             )
-            if g.scope == ConsentScope.SINGLE_ORDER and g.order_id:
+            if g.scope != ConsentScope.FULL_HISTORY:
                 rq = rq.where(TestOrder.id == g.order_id)
             r_rows = (await session.execute(rq)).all()
 
@@ -253,6 +258,7 @@ async def list_my_consents(
                 scope=g.scope,
                 order_id=g.order_id,
                 purpose=g.purpose,
+                clinical_access=g.clinical_access,
                 status=effective_status,
                 expires_at=g.expires_at,
                 revoked_at=g.revoked_at,
@@ -314,10 +320,11 @@ async def get_my_consent_history(
 async def approve_consent_grant(
     consent_id: uuid.UUID,
     request: Request,
+    clinical_access: bool = Body(default=False, embed=True),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db)
 ) -> ConsentResponse:
-    grant = await session.get(ConsentGrant, consent_id)
+    grant = await session.get(ConsentGrant, consent_id, with_for_update=True)
     if not grant:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Consent grant not found")
 
@@ -344,6 +351,9 @@ async def approve_consent_grant(
         await session.commit()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Consent request has expired")
 
+    if clinical_access and (not grant.requesting_doctor_user_id or grant.scope != ConsentScope.FULL_HISTORY):
+        raise HTTPException(status_code=422, detail="Clinical care requires a full-history doctor consent.")
+    grant.clinical_access = clinical_access
     grant.status = ConsentStatus.ACTIVE
     await record_audit_event(
         session,
@@ -372,7 +382,7 @@ async def reject_consent_grant(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db)
 ) -> ConsentResponse:
-    grant = await session.get(ConsentGrant, consent_id)
+    grant = await session.get(ConsentGrant, consent_id, with_for_update=True)
     if not grant:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Consent grant not found")
 
@@ -416,7 +426,7 @@ async def revoke_consent_grant(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db)
 ):
-    grant = await session.get(ConsentGrant, consent_id)
+    grant = await session.get(ConsentGrant, consent_id, with_for_update=True)
     if not grant:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -427,7 +437,7 @@ async def revoke_consent_grant(
     is_authorized = current_user.is_platform_admin
 
     if not is_authorized and current_user.memberships:
-        user_lab_ids = {m.laboratory_id for m in current_user.memberships if m.is_active}
+        user_lab_ids = {m.laboratory_id for m in current_user.memberships if m.is_active and m.laboratory.is_active}
         if grant.disclosing_tenant_id in user_lab_ids or grant.requesting_tenant_id in user_lab_ids:
             is_authorized = True
 
@@ -486,7 +496,7 @@ async def upload_doctor_key_capsules(
     - Backend never receives plaintext DEKs or patient private keys.
     - Capsules are cryptographically bound via AES-GCM AAD to consent, patient, doctor, report, and key version.
     """
-    grant = await session.get(ConsentGrant, consent_id)
+    grant = await session.get(ConsentGrant, consent_id, with_for_update=True)
     if not grant:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Consent grant not found")
 
@@ -544,7 +554,7 @@ async def upload_doctor_key_capsules(
             )
         rep, order, _ = row
 
-        if grant.scope == ConsentScope.SINGLE_ORDER and grant.order_id and order.id != grant.order_id:
+        if grant.scope != ConsentScope.FULL_HISTORY and (grant.scope != ConsentScope.SINGLE_ORDER or order.id != grant.order_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Report is outside the authorized SINGLE_ORDER consent scope.",
@@ -648,7 +658,7 @@ async def emergency_break_glass(
     # Verify clinical authorization: active PATHOLOGIST in an active laboratory (or platform admin)
     active_path_memberships = [
         m for m in (current_user.memberships or [])
-        if m.is_active and m.role == LaboratoryRole.PATHOLOGIST
+        if m.is_active and m.laboratory.is_active and m.role == LaboratoryRole.PATHOLOGIST
     ]
     if not current_user.is_platform_admin and not active_path_memberships:
         raise HTTPException(
@@ -689,6 +699,13 @@ async def emergency_break_glass(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Emergency break-glass access is disabled: live NMC/HPR practitioner verification is not configured."
         )
+
+    if (not current_user.is_doctor_verified or not active_path_memberships
+            or data.nmc_registration_number.strip() != current_user.doctor_nmc_number):
+        await record_audit_event(session, "EMERGENCY_CREDENTIAL_CHECK_DENIED", user_id=current_user.id,
+                                 ip_address=client_ip, user_agent=user_agent)
+        await session.commit()
+        raise HTTPException(403, "Verified medical registration and an active pathologist membership are required.")
 
     audit_ref = f"BG-{uuid.uuid4().hex[:12].upper()}"
     requesting_lab_id = active_path_memberships[0].laboratory_id if active_path_memberships else None

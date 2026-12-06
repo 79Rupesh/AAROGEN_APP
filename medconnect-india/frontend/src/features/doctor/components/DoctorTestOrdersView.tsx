@@ -2,16 +2,16 @@
 
 import React, { useEffect, useState } from "react";
 import { useDoctorPortalData } from "../hooks/useDoctorPortalData";
-import { doctorService } from "../services/doctor.service";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { DoctorPortalHeader } from "./DoctorPortalHeader";
 import { EmptyState, LoadingSkeleton, UnavailableBanner } from "@/components/ui";
 import { TestTube } from "lucide-react";
 import type { LabCatalogTestItem } from "../types/doctor.types";
 
 export function DoctorTestOrdersView() {
-  const { patients, labs, isLoading } = useDoctorPortalData();
+  const { patients, overview, isLoading } = useDoctorPortalData();
   const [selectedPatient, setSelectedPatient] = useState("");
-  const [selectedLabId, setSelectedLabId] = useState("");
+  const [saving, setSaving] = useState(false);
   const [catalog, setCatalog] = useState<LabCatalogTestItem[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [selectedTestIds, setSelectedTestIds] = useState<string[]>([]);
@@ -19,34 +19,39 @@ export function DoctorTestOrdersView() {
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    if (labs.length > 0 && !selectedLabId) {
-      setSelectedLabId(labs[0].id);
-    }
-  }, [labs, selectedLabId]);
-
-  useEffect(() => {
-    if (!selectedLabId) return;
+    let current = true;
+    setCatalog([]); setSelectedTestIds([]); setNotice(null);
+    if (!selectedPatient) { setCatalogLoading(false); return; }
     setCatalogLoading(true);
-    doctorService
-      .getLabCatalog(selectedLabId)
-      .then((items) => setCatalog(items))
-      .catch(() => setCatalog([]))
-      .finally(() => setCatalogLoading(false));
-  }, [selectedLabId]);
+    (async () => {
+      const res = await apiFetch(`/doctors/consents/${selectedPatient}/catalog`);
+      if (!res.ok) throw new Error(await getApiErrorMessage(res));
+      const data = await res.json();
+      if (current) setCatalog(data);
+    })().catch((err: Error) => { if (current) setNotice(err.message); })
+      .finally(() => { if (current) setCatalogLoading(false); });
+    return () => { current = false; };
+  }, [selectedPatient]);
 
   function toggleTest(id: string) {
     setSelectedTestIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
-  function handleValidateOrder(e: React.FormEvent) {
+  async function handleOrder(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedPatient || !selectedLabId || selectedTestIds.length === 0 || !indication.trim()) {
+    if (!selectedPatient || selectedTestIds.length === 0 || !indication.trim()) {
       setNotice("Please select a patient, laboratory, at least one catalog test, and clinical indication.");
       return;
     }
-    setNotice(
-      "Test order validated against live laboratory catalog, but submission requires the backend doctor order endpoint (POST /api/v1/doctors/test-orders)."
-    );
+    setSaving(true);
+    try {
+      const res = await apiFetch("/doctors/test-orders", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ consent_id: selectedPatient, test_codes: selectedTestIds, indication: indication.trim() }) });
+      if (!res.ok) throw new Error(await getApiErrorMessage(res));
+      setNotice(`Order ${(await res.json()).order_number} sent to the laboratory.`);
+      setSelectedTestIds([]); setIndication("");
+    } catch (err) { setNotice(err instanceof Error ? err.message : "Order failed."); }
+    finally { setSaving(false); }
   }
 
   if (isLoading) return <LoadingSkeleton rows={5} />;
@@ -59,13 +64,9 @@ export function DoctorTestOrdersView() {
         currentPage="Test Orders"
       />
 
-      <UnavailableBanner
-        title="Doctor Test Order Submission Endpoint Pending Backend API"
-        detail="Active laboratories (GET /doctors/laboratories) and live test catalogs (GET /laboratories/{id}/catalog) are connected below. Submitting and tracking doctor-initiated orders awaits POST /api/v1/doctors/test-orders."
-        requirement="POST /api/v1/doctors/test-orders & GET /api/v1/doctors/test-orders"
-      />
+      <p className="rounded-xl bg-teal-50 p-3 text-sm">Choose a patient who has authorized care at a laboratory. Its active test catalog will appear below.</p>
 
-      <form onSubmit={handleValidateOrder} className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5">
+      <form onSubmit={handleOrder} className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5">
         <div className="flex items-center gap-2 text-sm font-bold text-[#123D50]">
           <TestTube className="w-4 h-4 text-[#087E8B]" />
           Create Diagnostic Test Order
@@ -80,30 +81,14 @@ export function DoctorTestOrdersView() {
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-[#172B36] bg-white"
             >
               <option value="">Select authorized patient...</option>
-              {patients.map((p) => (
-                <option key={p.consent_id} value={p.global_patient_id}>
-                  {p.full_name} ({p.permanent_patient_id})
+              {patients.filter(p => p.clinical_access).map((p) => (
+                <option key={p.consent_id} value={p.consent_id}>
+                  {p.full_name} · {p.disclosing_lab_name}
                 </option>
               ))}
             </select>
           </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#123D50] mb-1">Verified Laboratory</label>
-            <select
-              value={selectedLabId}
-              onChange={(e) => {
-                setSelectedLabId(e.target.value);
-                setSelectedTestIds([]);
-              }}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-[#172B36] bg-white"
-            >
-              {labs.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name} ({l.code})
-                </option>
-              ))}
-            </select>
-          </div>
+
         </div>
 
         <div className="space-y-2">
@@ -119,7 +104,7 @@ export function DoctorTestOrdersView() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-60 overflow-y-auto p-1">
               {catalog.map((t) => {
                 const label = t.test_name || t.name || t.test_code || t.id;
-                const checked = selectedTestIds.includes(t.id);
+                const checked = selectedTestIds.includes(t.test_code || "");
                 return (
                   <label
                     key={t.id}
@@ -130,7 +115,7 @@ export function DoctorTestOrdersView() {
                     <input
                       type="checkbox"
                       checked={checked}
-                      onChange={() => toggleTest(t.id)}
+                      onChange={() => toggleTest(t.test_code || "")}
                       className="mt-0.5"
                     />
                     <div>
@@ -148,7 +133,7 @@ export function DoctorTestOrdersView() {
           <label className="block text-xs font-semibold text-[#123D50] mb-1">Clinical Indication</label>
           <input
             type="text"
-            value={indication}
+            maxLength={128} value={indication}
             onChange={(e) => setIndication(e.target.value)}
             placeholder="Reason for diagnostic testing"
             className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-[#172B36]"
@@ -158,10 +143,10 @@ export function DoctorTestOrdersView() {
         {notice && <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">{notice}</div>}
 
         <button
-          type="submit"
+          type="submit" disabled={saving || !overview?.is_doctor_verified}
           className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-[#123D50] text-xs font-semibold"
         >
-          Validate Test Order
+          Place test order
         </button>
       </form>
     </div>

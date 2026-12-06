@@ -10,6 +10,7 @@ export const platformAdminService = {
   },
 
   async createLaboratory(payload: {
+    owner_email?: string;
     name: string;
     code: string;
     license_number: string;

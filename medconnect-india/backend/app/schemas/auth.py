@@ -1,10 +1,14 @@
 import uuid
 from datetime import datetime
-from typing import Optional, List
+from typing import Literal, Optional, List
 from pydantic import BaseModel, EmailStr, Field, ConfigDict
 
 
+AccountType = Literal["PATIENT", "DOCTOR", "STAFF"]
+
+
 class RegisterRequest(BaseModel):
+    account_type: AccountType = "PATIENT"
     email: EmailStr
     password: str = Field(min_length=8, max_length=128, description="Minimum 8 characters password")
     full_name: str = Field(min_length=2, max_length=255)
@@ -23,6 +27,10 @@ class TokenResponse(BaseModel):
     expires_in_seconds: int = 900  # 15 minutes
     refresh_token: str
     active_laboratory_id: Optional[uuid.UUID] = None
+
+
+class CookieSessionResponse(BaseModel):
+    authenticated: Literal[True] = True
 
 
 class RefreshTokenRequest(BaseModel):
@@ -61,4 +69,8 @@ class UserResponse(BaseModel):
     is_doctor_verified: bool = False
     global_patient_id: Optional[uuid.UUID] = None
     created_at: datetime
-    memberships: List[UserMembershipSummary] = []
+    account_type: AccountType = "PATIENT"
+    demo_reports_enabled: bool = False
+    patient_public_key: Optional[str] = None
+    doctor_public_key: Optional[str] = None
+    memberships: List[UserMembershipSummary] = Field(default_factory=list)

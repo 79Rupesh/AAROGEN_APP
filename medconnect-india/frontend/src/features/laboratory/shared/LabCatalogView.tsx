@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import React, { useMemo, useState } from "react";
 import { useLaboratoryData } from "../hooks/useLaboratoryData";
 import { laboratoryService } from "../services/laboratory.service";
@@ -23,6 +24,7 @@ export function LabCatalogView({
   const [name, setName] = useState("");
   const [department, setDepartment] = useState("Hematology");
   const [specimenType, setSpecimenType] = useState("EDTA Whole Blood");
+  const [ranges,setRanges]=useState("");
   const [price, setPrice] = useState("450");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -49,7 +51,7 @@ export function LabCatalogView({
         name: name.trim(),
         department: department.trim(),
         specimen_type: specimenType.trim(),
-        price: Number(price),
+        price: Number(price), reference_ranges: ranges.trim()?JSON.parse(ranges):{},
       });
       setCode("");
       setName("");
@@ -73,8 +75,18 @@ export function LabCatalogView({
         labName={activeLab?.laboratory_name}
       />
 
+      {activeLab?.role==="LAB_ADMIN" && <details className="rounded-xl border bg-white p-4"><summary>Manage packages, categories and rates</summary>
+        <form className="mt-4 grid gap-2" onSubmit={async e=>{e.preventDefault();const form=e.currentTarget;const f=new FormData(form);setBusy(true);
+          try{const r=await apiFetch("/laboratories/"+labId+"/catalog/profiles",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:f.get("code"),name:f.get("name"),department:f.get("department"),price:f.get("price"),tests:f.getAll("tests")})});if(!r.ok)throw Error(await getApiErrorMessage(r));form.reset();await refresh();setMsg({type:"success",text:"Test profile saved."});}catch(e){setMsg({type:"error",text:e instanceof Error?e.message:"Could not save profile."});}finally{setBusy(false);}}}>
+          <h2 className="font-bold">Create a test profile</h2>{["code","name","department","price"].map(n=><label key={n}>{n} <input required name={n} type={n==="price"?"number":"text"} min="0" step=".01" className="rounded border p-1"/></label>)}
+          <fieldset><legend>Included tests</legend>{catalog.map(t=><label className="mr-3" key={t.id}><input name="tests" type="checkbox" value={t.code}/> {t.code}</label>)}</fieldset>
+          <button disabled={busy}>Save profile</button></form>
+        <form className="mt-5 flex flex-wrap gap-3" onSubmit={async e=>{e.preventDefault();const f=new FormData(e.currentTarget);setBusy(true);
+          try{const r=await apiFetch("/laboratories/"+labId+"/catalog/"+f.get("item"),{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({department:f.get("department"),price:f.get("price")})});if(!r.ok)throw Error(await getApiErrorMessage(r));await refresh();setMsg({type:"success",text:"Catalog rate updated."});}catch(e){setMsg({type:"error",text:e instanceof Error?e.message:"Could not update."});}finally{setBusy(false);}}}>
+          <label>Catalog item <select required name="item">{catalog.map(t=><option value={t.id} key={t.id}>{t.code}</option>)}</select></label>
+          <label>Category <input className="border" name="department" required/></label><label>Rate ₹ <input className="border" name="price" type="number" step=".01" min="0" required/></label><button disabled={busy}>Update rate</button></form></details>}
       {canEdit && (
-        <form onSubmit={handleAddTest} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+      <form onSubmit={handleAddTest} className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
           <div className="flex items-center gap-2 text-sm font-bold text-[#123D50]">
             <Plus className="w-4 h-4 text-[#087E8B]" />
             Add Test to Catalog
@@ -127,6 +139,7 @@ export function LabCatalogView({
               {msg.text}
             </div>
           )}
+          <label className="block text-xs">Laboratory reference ranges (JSON)<textarea className="block w-full rounded border p-2" value={ranges} onChange={e=>setRanges(e.target.value)} placeholder='Optional keys: unit, low, high, panic_low, panic_high or strata with min_age, max_age and gender' /></label>
           <button
             type="submit"
             disabled={busy}

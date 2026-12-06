@@ -1,7 +1,9 @@
 # MedConnect India
 ## National Pathology Laboratory Management & Healthcare Platform
 
-MedConnect India is an enterprise-grade, multi-tenant healthcare software platform connecting independent diagnostic pathology laboratories across India with strict tenant isolation, verified clinical review workflows, local analyzer edge gateways, Quality Control (QC) & Westgard rule evaluation, and zero-knowledge privacy guarantees for patient records.
+MedConnect India is an enterprise-grade, multi-tenant healthcare software platform connecting independent diagnostic pathology laboratories across India with strict tenant isolation, verified clinical review workflows, local analyzer edge gateways, Quality Control (QC) & Westgard rule evaluation, and client-side encryption for diagnostic reports.
+
+See the [LIMS repository audit](documentation/LIMS_IMPLEMENTATION_AUDIT.md) and [local delivery and acceptance report](documentation/LIMS_DELIVERY.md) for the current implementation and remaining production checks.
 
 ## Developer handover
 
@@ -60,9 +62,9 @@ medconnect-india/
 ├── backend/                  # FastAPI Application & Alembic Migrations
 │   ├── Dockerfile            # Multi-stage Python 3.12-slim non-root image
 │   ├── entrypoint.sh         # Startup check & automated migration runner
-│   ├── alembic/              # Database schema migrations (0001 to 0004)
+│   ├── alembic/              # Database schema migrations
 │   ├── app/                  # Application core, models, schemas, and API routes
-│   └── tests/                # Automated pytest suite (28 tests)
+│   └── tests/                # Automated pytest suite
 ├── frontend/                 # Next.js 15 Web Portal (TypeScript + Tailwind CSS)
 │   ├── Dockerfile            # Multi-stage Node 20-Alpine standalone image
 │   ├── next.config.mjs       # Standalone build output configuration
@@ -81,24 +83,19 @@ medconnect-india/
 
 ---
 
-## 3. Automated Test Suite (28 Tests — 100% Passed)
+## 3. Running the portals locally
 
-```bash
-cd medconnect-india/backend
-$env:DATABASE_URL="postgresql+psycopg://medconnect_app_user:medconnect_app_pw@127.0.0.1:5433/medconnect_db"
-python -m pytest -v
-```
+From `backend/`, configure the runtime and migration database URLs for your development database. Run `python -m alembic upgrade head` and start the API with `python run.py` on Windows. In a second terminal, run `npm ci` and `npm run dev` from `frontend/`. Open [AAROGEN](http://localhost:3000). The frontend proxies requests to the API on port 8000. Existing sessions may require signing in again after upgrading.
 
-```text
-======================= 28 passed, 2 warnings in 6.64s ========================
-```
-*Full test suite breakdown and RLS scenario details are documented in [documentation/TESTING.md](file:///D:/minor%20project/Abhi/medconnect-india/documentation/TESTING.md).*
+Patients can create a health ID, enroll their vault and manage report sharing. Doctors enroll their registration and a platform administrator records the independent verification. Patients explicitly approve clinical care before a doctor can record a consultation or order laboratory tests. Lab staff need a membership in an active lab. A platform administrator can assign the first lab owner when creating the lab.
 
----
+Configure the SMTP settings in the backend environment for password reset email. Production phone delivery requires a configured SMS provider. Keep private keys and database credentials outside source control.
+
+Use a separate PostgreSQL test database with migrations applied and the restricted runtime role. From `backend/`, run `python -m pytest tests`. To run the browser tests against an isolated frontend and API, set `E2E_BASE_URL` to the test frontend's origin and run `npx playwright test` from `frontend/`. The synthetic report workflow requires a development or testing backend.
 
 ## 4. Multi-Service Docker Deployment Quickstart
 
-Detailed production deployment procedures and Windows PowerShell commands are documented in [documentation/DEPLOYMENT.md](file:///D:/minor%20project/Abhi/medconnect-india/documentation/DEPLOYMENT.md).
+Detailed production deployment procedures and Windows PowerShell commands are documented in [documentation/DEPLOYMENT.md](documentation/DEPLOYMENT.md).
 
 ```powershell
 # 1. Generate secrets & configure environment

@@ -1,16 +1,47 @@
 import uuid
-from datetime import datetime
-from typing import Optional, Dict, Any, List
-from pydantic import BaseModel, Field, ConfigDict
+from datetime import date, datetime
+from typing import Annotated, Optional, Dict, Any, List, Literal
+from pydantic import AfterValidator, BaseModel, Field, ConfigDict, EmailStr, field_validator, model_validator
+
+
+def valid_birth_year(year: int) -> int:
+    if year > date.today().year:
+        raise ValueError("Birth year cannot be in the future.")
+    return year
+
+
+def valid_birth_date(value: date) -> date:
+    if value > date.today():
+        raise ValueError("Birth date cannot be in the future.")
+    return value
+
+
+BirthYear = Annotated[int, Field(ge=1900), AfterValidator(valid_birth_year)]
 
 
 class PatientCreate(BaseModel):
+    dob: Optional[Annotated[date, AfterValidator(valid_birth_date)]] = None
+    permanent_patient_id: Optional[str] = Field(default=None, max_length=64)
     full_name: str = Field(min_length=2, max_length=255)
     phone_number: Optional[str] = Field(default=None, max_length=32)
-    birth_year: Optional[int] = Field(default=None, ge=1900, le=2026)
+    birth_year: Optional[BirthYear] = Field(default=None)
     gender: Optional[str] = Field(default=None, max_length=16)
     blood_group: Optional[str] = Field(default=None, max_length=8)
     address: Optional[str] = None
+
+
+class PatientProfile(BaseModel):
+    dob: date | None = None
+    gender: Literal["FEMALE", "MALE", "OTHER"] | None = None
+    address: str = Field(default="", max_length=500)
+    emergency_contact: str = Field(default="", pattern=r"^(?:\+?[0-9]{10,15})?$")
+
+    @field_validator("dob")
+    @classmethod
+    def validate_birth_date(cls, value):
+        if value and value > date.today():
+            raise ValueError("Date of birth must be today or earlier")
+        return value
 
 
 class PatientResponse(BaseModel):
@@ -89,10 +120,16 @@ class PatientSelfRegister(BaseModel):
     full_name: str = Field(min_length=2, max_length=255)
     phone_number: str = Field(min_length=10, max_length=20)
     otp_code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
-    email: Optional[str] = None
-    password: Optional[str] = None
+    email: Optional[EmailStr] = None
+    password: Optional[str] = Field(default=None, min_length=8, max_length=128)
+
+    @model_validator(mode="after")
+    def validate_login_pair(self):
+        if bool(self.email) != bool(self.password):
+            raise ValueError("Provide both email and password to create a portal login")
+        return self
     blood_group: Optional[str] = None
-    birth_year: Optional[int] = Field(default=None, ge=1900, le=2026)
+    birth_year: Optional[BirthYear] = Field(default=None)
     gender: Optional[str] = None
 
 
@@ -111,7 +148,7 @@ class PatientRecoveryRequest(BaseModel):
     phone_number: str = Field(min_length=10, max_length=20)
     otp_code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
     legal_name_challenge: Optional[str] = Field(default=None, description="Registered legal name for recycled SIM ownership verification")
-    birth_year_challenge: Optional[int] = Field(default=None, ge=1900, le=2026, description="Registered birth year for secondary factor verification")
+    birth_year_challenge: Optional[BirthYear] = Field(default=None, description="Registered birth year for secondary factor verification")
 
 
 class PatientRecoveryResponse(BaseModel):

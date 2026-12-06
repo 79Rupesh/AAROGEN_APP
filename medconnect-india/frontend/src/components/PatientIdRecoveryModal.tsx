@@ -2,17 +2,16 @@
 
 import React, { useState, useEffect } from "react";
 import { Check, Copy, KeyRound, Phone, ShieldAlert, X } from "lucide-react";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 
 interface PatientIdRecoveryModalProps {
   isOpen: boolean;
   onClose: () => void;
-  apiBaseUrl?: string;
 }
 
 export function PatientIdRecoveryModal({
   isOpen,
   onClose,
-  apiBaseUrl = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1",
 }: PatientIdRecoveryModalProps) {
   const [phone, setPhone] = useState("");
   const [otpCode, setOtpCode] = useState("");
@@ -41,7 +40,7 @@ export function PatientIdRecoveryModal({
     setIsLoading(true);
 
     try {
-      const res = await fetch(`${apiBaseUrl}/patients/otp/request`, {
+      const res = await apiFetch("/patients/otp/request", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -49,9 +48,8 @@ export function PatientIdRecoveryModal({
           purpose: "ID_RECOVERY",
         }),
       });
-      const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.detail || "Failed to dispatch recovery code.");
+        throw new Error(await getApiErrorMessage(res, "OTP verification could not be started."));
       }
       setStep("OTP");
       setCooldown(60);
@@ -76,15 +74,15 @@ export function PatientIdRecoveryModal({
         payload.legal_name_challenge = (challengeName || legalName).trim();
       }
 
-      const res = await fetch(`${apiBaseUrl}/patients/recover`, {
+      const res = await apiFetch("/patients/recover", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.detail || "Recovery failed.");
+        throw new Error(await getApiErrorMessage(res, "Patient ID recovery could not be completed."));
       }
+      const data = await res.json();
       if (data.found && data.permanent_patient_id) {
         setRecoveredId(data.permanent_patient_id);
         setPatientName(data.full_name || "Verified Patient");

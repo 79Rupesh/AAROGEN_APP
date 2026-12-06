@@ -35,6 +35,7 @@ class Permission(str, enum.Enum):
     MANAGE_INVENTORY = "MANAGE_INVENTORY"
     MANAGE_STAFF = "MANAGE_STAFF"
     MANAGE_EQUIPMENT = "MANAGE_EQUIPMENT"
+    VIEW_QC = "VIEW_QC"
     MANAGE_QC = "MANAGE_QC"
 
 
@@ -45,19 +46,20 @@ ROLE_PERMISSIONS: Dict[LaboratoryRole, Set[Permission]] = {
         Permission.VIEW_ORDER, Permission.CREATE_ORDER, Permission.MANAGE_ORDER,
         Permission.COLLECT_SAMPLE, Permission.RECEIVE_SAMPLE, Permission.REJECT_SAMPLE,
         Permission.MANAGE_INVENTORY, Permission.MANAGE_STAFF,
-        Permission.MANAGE_EQUIPMENT, Permission.MANAGE_QC,
+        Permission.MANAGE_EQUIPMENT, Permission.VIEW_QC, Permission.MANAGE_QC,
     },
     LaboratoryRole.PATHOLOGIST: {
         Permission.VIEW_PATIENT, Permission.VIEW_ORDER,
         Permission.REVIEW_RESULT,
         Permission.VERIFY_RESULTS,
-        Permission.SIGN_REPORT,
+        Permission.SIGN_REPORT, Permission.VIEW_QC,
     },
     LaboratoryRole.TECHNICIAN: {
         Permission.VIEW_PATIENT, Permission.VIEW_ORDER,
         Permission.RECEIVE_SAMPLE, Permission.REJECT_SAMPLE,
         Permission.ENTER_RESULT, Permission.REVIEW_RESULT,
     },
+    LaboratoryRole.PHLEBOTOMIST: {Permission.COLLECT_SAMPLE, Permission.VIEW_ORDER},
     LaboratoryRole.RECEPTIONIST: {
         Permission.VIEW_PATIENT, Permission.REGISTER_PATIENT,
         Permission.VIEW_ORDER, Permission.CREATE_ORDER,
@@ -150,27 +152,20 @@ async def get_current_user(
             detail="User account is deactivated"
         )
 
-    # Validate session if session_id is encoded in token (must be unrevoked and unexpired)
-    session_id_str = payload.get("session_id")
-    if session_id_str:
-        try:
-            sess_id = uuid.UUID(session_id_str)
-            now = datetime.now(timezone.utc)
-            sess_stmt = select(UserSession).where(
-                UserSession.id == sess_id,
-                UserSession.user_id == user.id,
-                UserSession.is_revoked == False,
-                UserSession.expires_at > now
-            )
-            sess_res = await session.execute(sess_stmt)
-            if not sess_res.scalar_one_or_none():
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Session has been revoked or expired"
-                )
-        except ValueError:
-            pass
+    try:
+        session_id = uuid.UUID(payload.get("session_id") or "")
+    except (TypeError, ValueError, AttributeError):
+        raise HTTPException(status_code=401, detail="Please sign in again")
+    active_session = await session.scalar(select(UserSession.id).where(
+        UserSession.id == session_id,
+        UserSession.user_id == user.id,
+        UserSession.is_revoked.is_(False),
+        UserSession.expires_at > datetime.now(timezone.utc),
+    ))
+    if not active_session:
+        raise HTTPException(status_code=401, detail="Session has been revoked or expired")
 
+    request.state.session_id = session_id
     return user
 
 
@@ -204,7 +199,7 @@ class TenantSecurityDependency:
         # membership. Platform administration is intentionally handled by its
         # dedicated dependency and never implies patient-data access.
         membership = next(
-            (m for m in user.memberships if m.laboratory_id == laboratory_id and m.is_active),
+            (m for m in user.memberships if m.laboratory_id == laboratory_id and m.is_active and m.laboratory.is_active),
             None
         )
         if not membership:

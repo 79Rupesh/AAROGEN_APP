@@ -10,7 +10,8 @@ from sqlalchemy import select
 
 from app.core import crypto
 from app.core.database import AsyncSessionLocal, set_tenant_context
-from app.core.security import hash_password, create_access_token
+from session_helpers import issue_test_token, enroll_doctor_key
+from app.core.security import hash_password
 from app.models.consent import ConsentGrant, ConsentScope, ConsentStatus
 from app.models.diagnostic import DiagnosticReport, OrderStatus, ReportKeyCapsule, ReportStatus, TestOrder
 from app.models.laboratory import Laboratory
@@ -19,26 +20,6 @@ from app.models.user import User
 from app.services.otp_service import _mock_provider
 from app.services.report_generator import ClinicalReportGenerator
 from app.services.storage import save_encrypted_report_payload
-
-
-async def _enroll_doctor_key_via_pop(client: AsyncClient, headers: dict, user_id: str, priv: bytes, pub: bytes):
-    pub_b64 = base64.b64encode(pub).decode("ascii")
-    ch_res = await client.post("/api/v1/doctors/encryption-key/challenge", headers=headers, json={"public_key_b64": pub_b64})
-    assert ch_res.status_code == 200
-    ch = ch_res.json()
-    pop_mac = crypto.compute_doctor_key_pop_mac(
-        private_raw=priv,
-        peer_public_raw=base64.b64decode(ch["server_ephemeral_public_key_b64"]),
-        user_id=user_id,
-        doctor_public_b64=pub_b64,
-        challenge_nonce_b64=ch["challenge_nonce_b64"],
-    )
-    enr_res = await client.post(
-        "/api/v1/doctors/encryption-key",
-        headers=headers,
-        json={"public_key_b64": pub_b64, "challenge_id": ch["challenge_id"], "pop_mac_b64": pop_mac},
-    )
-    return enr_res
 
 
 @pytest.mark.asyncio
@@ -158,9 +139,9 @@ async def test_patient_to_doctor_zero_knowledge_key_rewrapping_security(client: 
         await session.commit()
 
         vdoc_id, udoc_id = str(verified_doc.id), str(unverified_doc.id)
-        vdoc_h = {"Authorization": f"Bearer {create_access_token(subject=vdoc_id)}"}
-        udoc_h = {"Authorization": f"Bearer {create_access_token(subject=udoc_id)}"}
-        other_pat_h = {"Authorization": f"Bearer {create_access_token(subject=str(other_pat_user.id))}"}
+        vdoc_h = {"Authorization": f"Bearer {await issue_test_token(subject=vdoc_id)}"}
+        udoc_h = {"Authorization": f"Bearer {await issue_test_token(subject=udoc_id)}"}
+        other_pat_h = {"Authorization": f"Bearer {await issue_test_token(subject=str(other_pat_user.id))}"}
         lab_a_id, ord_1_id, gp_id = str(lab_a.id), str(ord_1.id), str(gp.id)
 
     # 3. Doctor X25519 Key Enrollment with Proof-of-Possession (and reject bad PoP!)
@@ -173,7 +154,7 @@ async def test_patient_to_doctor_zero_knowledge_key_rewrapping_security(client: 
     })
     assert bad_enr.status_code == 403
 
-    enr_ok = await _enroll_doctor_key_via_pop(client, vdoc_h, vdoc_id, doc_priv, doc_pub)
+    enr_ok = await enroll_doctor_key(client, vdoc_h, vdoc_id, doc_priv, doc_pub)
     assert enr_ok.status_code == 200
     doc_key_info = enr_ok.json()
     assert doc_key_info["key_version"] == 1
@@ -273,7 +254,7 @@ async def test_patient_to_doctor_zero_knowledge_key_rewrapping_security(client: 
 
     # 8. Unverified doctor is DENIED real PHI decryption (403 on /capsule, no capsule on /encrypted)
     udoc_priv, udoc_pub = crypto.generate_x25519_keypair()
-    assert (await _enroll_doctor_key_via_pop(client, udoc_h, udoc_id, udoc_priv, udoc_pub)).status_code == 200
+    assert (await enroll_doctor_key(client, udoc_h, udoc_id, udoc_priv, udoc_pub)).status_code == 200
     ureq = await client.post("/api/v1/doctors/consent-requests", headers=udoc_h, json={
         "permanent_patient_id": pat_pid, "disclosing_laboratory_id": lab_a_id,
         "scope": "SINGLE_ORDER", "order_id": ord_1_id, "purpose": "Unverified test", "duration_hours": 24,
@@ -286,7 +267,7 @@ async def test_patient_to_doctor_zero_knowledge_key_rewrapping_security(client: 
 
     # 9. Key rotation invalidates old v1 capsule on /capsule until re-shared for v2
     doc_priv2, doc_pub2 = crypto.generate_x25519_keypair()
-    rot_res = await _enroll_doctor_key_via_pop(client, vdoc_h, vdoc_id, doc_priv2, doc_pub2)
+    rot_res = await enroll_doctor_key(client, vdoc_h, vdoc_id, doc_priv2, doc_pub2)
     assert rot_res.status_code == 200 and rot_res.json()["key_version"] == 2
     assert (await client.get(f"/api/v1/doctors/reports/{rep1_id}/capsule", headers=vdoc_h)).status_code == 403
 

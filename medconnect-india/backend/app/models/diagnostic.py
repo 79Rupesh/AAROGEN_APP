@@ -32,6 +32,7 @@ class ResultStatus(str, enum.Enum):
 
 
 class ResultFlag(str, enum.Enum):
+    UNASSESSED = "UNASSESSED"
     NORMAL = "NORMAL"
     LOW = "LOW"
     HIGH = "HIGH"
@@ -61,6 +62,7 @@ class TestCatalog(Base, TimestampMixin):
         nullable=False,
         index=True
     )
+    component_codes: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
     code: Mapped[str] = mapped_column(
         String(32),
         nullable=False,
@@ -104,6 +106,7 @@ class TestOrder(Base, TimestampMixin):
         UniqueConstraint("tenant_id", "order_number", name="uq_tenant_order_number"),
     )
 
+    booked_items: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True, deferred=True)
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         primary_key=True,
@@ -187,6 +190,7 @@ class Sample(Base, TimestampMixin):
         nullable=False,
         index=True
     )
+    replaces_sample_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("samples.id"), unique=True, nullable=True)
     rejection_reason: Mapped[Optional[str]] = mapped_column(
         String(255),
         nullable=True
@@ -233,6 +237,9 @@ class TestResult(Base, TimestampMixin):
         nullable=True,
         index=True
     )
+    entry_remark: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    profile_code: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    applied_range: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     parameter_code: Mapped[str] = mapped_column(
         String(32),
         nullable=False,
@@ -314,6 +321,7 @@ class DiagnosticReport(Base, TimestampMixin):
         nullable=False,
         index=True
     )
+    encrypted_payload: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True, deferred=True)
     order_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("test_orders.id", ondelete="CASCADE"),

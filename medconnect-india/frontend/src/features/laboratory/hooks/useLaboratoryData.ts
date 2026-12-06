@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { laboratoryService } from "../services/laboratory.service";
 import type {
@@ -14,7 +15,11 @@ import type {
 
 export function useLaboratoryData() {
   const { user } = useAuth();
-  const activeLab = user?.memberships?.find((m) => m.is_active);
+  const section = usePathname().split("/")[2]?.replace("-", "_").toUpperCase();
+  const activeLab = user?.memberships.find((m) => m.is_active && m.role === section)
+    ?? user?.memberships.find((m) => m.is_active);
+  const administrative = activeLab?.role === "LAB_ADMIN";
+  const canViewQc = administrative || activeLab?.role === "PATHOLOGIST";
   const labId = activeLab?.laboratory_id;
 
   const [patients, setPatients] = useState<LabPatientRow[]>([]);
@@ -37,10 +42,10 @@ export function useLaboratoryData() {
       const [p, c, r, res, q, m] = await Promise.all([
         laboratoryService.getPatients(labId),
         laboratoryService.getCatalog(labId),
-        laboratoryService.getReagents(labId),
-        laboratoryService.getResources(labId),
-        laboratoryService.getQcLots(labId),
-        laboratoryService.getMembers(labId),
+        administrative ? laboratoryService.getReagents(labId) : [],
+        administrative ? laboratoryService.getResources(labId) : [],
+        canViewQc ? laboratoryService.getQcLots(labId) : [],
+        administrative ? laboratoryService.getMembers(labId) : [],
       ]);
       setPatients(p);
       setCatalog(c);
@@ -53,7 +58,7 @@ export function useLaboratoryData() {
     } finally {
       setIsLoading(false);
     }
-  }, [labId]);
+  }, [labId, administrative, canViewQc]);
 
   useEffect(() => {
     refresh();

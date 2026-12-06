@@ -14,7 +14,7 @@ export function PatientShareRecordsView() {
   const [labs, setLabs] = useState<LaboratorySummary[]>([]);
   const [labsLoading, setLabsLoading] = useState(true);
   const [selectedLabId, setSelectedLabId] = useState("");
-  const [scope, setScope] = useState<"SINGLE_ORDER" | "ALL_RECORDS">("SINGLE_ORDER");
+  const [scope, setScope] = useState<"SINGLE_ORDER" | "FULL_HISTORY">("SINGLE_ORDER");
   const [selectedOrderId, setSelectedOrderId] = useState("");
   const [durationHours, setDurationHours] = useState<number>(48);
   const [confirmed, setConfirmed] = useState(false);
@@ -172,8 +172,8 @@ export function PatientShareRecordsView() {
                 <input
                   type="radio"
                   name="scope"
-                  checked={scope === "ALL_RECORDS"}
-                  onChange={() => setScope("ALL_RECORDS")}
+                  checked={scope === "FULL_HISTORY"}
+                  onChange={() => setScope("FULL_HISTORY")}
                   className="mt-1"
                 />
                 <div>

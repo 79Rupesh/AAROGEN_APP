@@ -1,13 +1,32 @@
-# AAROGEN Baseline Test Report
+# AAROGEN test report
 
-| Check | Evidence | Result | Notes |
-| --- | --- | --- | --- |
-| Python compilation | `python -m compileall -q app` | Passed | No compilation failure. |
-| Backend test discovery | `pytest --collect-only -q` | Passed: 71 tests in 0.12s | Python 3.16 event-loop deprecation warnings; two `TestOrder` collection warnings. |
-| Frontend production build | `npm run build` | Compilation passed | Next compiled successfully and began type/page collection; execution host did not emit final summary. Final build success is unverified. |
-| Docker/Compose | `docker compose ... config` | Blocked | Docker CLI unavailable. |
-| Full backend execution | Not run | Intentionally deferred | May mutate configured DB; no disposable PostgreSQL environment was supplied. |
-| Playwright E2E | Not run | Blocked | Needs servers/database; static audit found stale branding assertions. |
+## [✓] Passed
 
-Required next evidence: disposable PostgreSQL migration/full pytest; Compose build/health checks; corrected Playwright suite; accessibility and viewport checks at 320, 375, 430, 768, 1024, 1366 and 1920px.
+- `npx tsc --noEmit` in `frontend`: completed successfully.
+- `python -m compileall app` in `backend`: completed successfully.
+- FastAPI CORS configuration import/assertion: passed; allowed headers include `X-CSRF-Token` and wildcard origins are rejected for string configuration.
+- FastAPI `OPTIONS /api/v1/auth/me` preflight from `http://localhost:3000`: passed with the expected credentialed origin response.
+- Source search: no browser-side `127.0.0.1:8000` or `NEXT_PUBLIC_API_URL` fallback remains under `frontend/src`.
 
+## [~] Environment-blocked
+
+- `npm run build`: started but failed while Next attempted to fetch the Google-hosted Inter font, ending with `EACCES`; this is an environment/network permission failure rather than a TypeScript error.
+- `pytest tests/test_auth.py -q`: did not return within the available test window. It requires the configured database/test service; no test data or database was reset.
+
+## Commands
+
+Backend:
+
+```powershell
+cd backend
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+Frontend:
+
+```powershell
+cd frontend
+npm run dev -- -H 0.0.0.0
+```
+
+Required development variables are documented in `backend/.env.example` and `frontend/.env.example`. Production still requires strong `SECRET_KEY`, `OTP_PEPPER`, a real SMS provider, and its provider credentials.

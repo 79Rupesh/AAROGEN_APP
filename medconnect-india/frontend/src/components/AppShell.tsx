@@ -7,6 +7,7 @@ import { useAuth } from "@/lib/auth-context";
 import { getDefaultRouteForUser, getNavigationForUser, getPortalLabel, getRoleLabel, NavItem } from "@/lib/navigation";
 import { AppIcon } from "@/lib/icons";
 import { UserAvatar } from "@/components/ui";
+import { BrandLogo } from "@/components/BrandLogo";
 import { Menu, X, Download, LogOut, CircleHelp } from "lucide-react";
 
 interface BeforeInstallPromptEvent extends Event {
@@ -14,7 +15,7 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
 }
 
-const PUBLIC_ROUTES = new Set(["/", "/about", "/services", "/contact", "/privacy", "/terms", "/faq"]);
+const PUBLIC_ROUTES = new Set(["/", "/about", "/services", "/contact", "/privacy", "/terms", "/faq", "/reset-password"]);
 
 function isPublicRoute(pathname: string): boolean {
   return PUBLIC_ROUTES.has(pathname) || pathname.startsWith("/login") || pathname.startsWith("/register") || pathname.startsWith("/patient/recover");
@@ -107,42 +108,60 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F3F8FA] text-[#172B36]">
+    <div className="min-h-screen flex flex-col bg-[#F8FCFD] text-[#26343D]">
       {/* Top Navigation Bar */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            {!isPublicPage && (
-              <button
-                type="button"
-                aria-label="Toggle navigation menu"
-                onClick={() => setMobileMenuOpen((v) => !v)}
-                className="lg:hidden p-2 rounded-xl text-[#172B36] hover:bg-[#F3F8FA] min-w-[44px] min-h-[44px] flex items-center justify-center"
-              >
-                {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-              </button>
-            )}
+      <header className="bg-white/95 backdrop-blur-sm border-b border-slate-200/80 shadow-[0_1px_3px_rgba(38,52,61,0.04)] sticky top-0 z-40">
+        <div className="max-w-7xl mx-auto px-2 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-1 sm:gap-3">
+          <div className="flex items-center gap-1 sm:gap-3">
+            <button
+              type="button"
+              aria-label="Toggle navigation menu"
+              aria-expanded={mobileMenuOpen}
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className={`${isPublicPage ? "md:hidden" : "lg:hidden"} p-2 rounded-xl text-[#26343D] hover:bg-[#F8FCFD] min-w-[44px] min-h-[44px] flex items-center justify-center`}
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
             <Link href="/" className="flex items-center gap-2.5 shrink-0">
-              <span className="h-9 w-9 rounded-xl bg-[#123D50] flex items-center justify-center text-white font-bold text-lg shadow-sm">
-                <span className="text-[#DDF4EA]">+</span>
-              </span>
-              <span className="font-bold text-lg sm:text-xl text-[#123D50] tracking-tight">
-                AARO<span className="text-[#087E8B] font-semibold">GEN</span>
+              <BrandLogo size={38} priority />
+              <span className="font-bold text-lg sm:text-xl text-[#26343D] tracking-tight">
+                AARO<span className="text-[#00AEB8] font-semibold">GEN</span>
               </span>
             </Link>
             {!isPublicPage && (
-              <span className="hidden md:inline-block px-2.5 py-0.5 text-xs font-semibold bg-[#DDF4EA] text-[#123D50] rounded-full border border-[#087E8B]/20">
+              <span className="hidden md:inline-block px-2.5 py-0.5 text-xs font-semibold bg-[#DDFBFA] text-[#26343D] rounded-full border border-[#00AEB8]/25">
                 {portalLabel}
               </span>
             )}
           </div>
 
           {isPublicPage && (
-            <nav aria-label="Primary" className="hidden md:flex items-center gap-6 text-sm font-medium text-[#172B36]/80">
-              <Link href="/" className={`hover:text-[#087E8B] ${pathname === "/" ? "text-[#087E8B] font-semibold" : ""}`}>Home</Link>
-              <Link href="/about" className={`hover:text-[#087E8B] ${pathname === "/about" ? "text-[#087E8B] font-semibold" : ""}`}>About</Link>
-              <Link href="/services" className={`hover:text-[#087E8B] ${pathname === "/services" ? "text-[#087E8B] font-semibold" : ""}`}>Services</Link>
-              <Link href="/contact" className={`hover:text-[#087E8B] ${pathname === "/contact" ? "text-[#087E8B] font-semibold" : ""}`}>Contact</Link>
+            <nav aria-label="Primary" className="hidden md:flex items-center gap-8 text-sm font-medium text-[#26343D]/80 h-full">
+              {[
+                { label: "Home", href: "/" },
+                { label: "About", href: "/about" },
+                { label: "Services", href: "/services" },
+                { label: "Contact", href: "/contact" },
+              ].map((navItem) => {
+                const isActive = pathname === navItem.href;
+                return (
+                  <Link
+                    key={navItem.href}
+                    href={navItem.href}
+                    className={`relative h-full inline-flex items-center transition-colors hover:text-[#00AEB8] ${
+                      isActive ? "text-[#00AEB8] font-semibold" : "text-[#26343D]/80"
+                    }`}
+                  >
+                    <span>{navItem.label}</span>
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-0 inset-x-0 h-[2.5px] rounded-full bg-[#00AEB8]"
+                      />
+                    )}
+                  </Link>
+                );
+              })}
             </nav>
           )}
 
@@ -192,16 +211,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </button>
               </div>
             ) : (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
                 <Link
                   href="/login"
-                  className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#172B36] hover:bg-[#F3F8FA] rounded-xl transition-colors"
+                  className="px-2.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-[#26343D] bg-white hover:bg-[#F8FCFD] border border-slate-300 hover:border-[#00AEB8] rounded-xl transition-colors"
                 >
                   Login
                 </Link>
                 <Link
                   href="/register"
-                  className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#087E8B] hover:bg-[#0B5F70] rounded-xl shadow-sm transition-colors"
+                  className="px-2.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#00AEB8] hover:bg-[#00959E] rounded-xl shadow-sm transition-colors"
                 >
                   Get Started
                 </Link>
@@ -209,6 +228,55 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             )}
           </div>
         </div>
+
+        {/* Public Mobile Navigation Menu */}
+        {mobileMenuOpen && isPublicPage && (
+          <nav
+            aria-label="Mobile navigation"
+            className="md:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-1 shadow-sm"
+          >
+            {[
+              { label: "Home", href: "/" },
+              { label: "About", href: "/about" },
+              { label: "Services", href: "/services" },
+              { label: "Contact", href: "/contact" },
+            ].map((item) => {
+              const active = pathname === item.href;
+              return (
+                <Link
+                  key={`mobile-${item.href}`}
+                  href={item.href}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={`block px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+                    active
+                      ? "bg-[#DDFBFA] text-[#00AEB8] font-semibold"
+                      : "text-[#26343D] hover:bg-[#F8FCFD]"
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
+            {!user && (
+              <div className="pt-2 mt-2 border-t border-slate-100 grid grid-cols-2 gap-2">
+                <Link
+                  href="/login"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="text-center px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold text-[#26343D]"
+                >
+                  Login
+                </Link>
+                <Link
+                  href="/register"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="text-center px-3 py-2.5 rounded-xl bg-[#00AEB8] text-sm font-semibold text-white"
+                >
+                  Get Started
+                </Link>
+              </div>
+            )}
+          </nav>
+        )}
       </header>
 
       {/* Mobile / Tablet Slide-Over Drawer */}

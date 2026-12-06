@@ -1,4 +1,4 @@
-import os
+from typing import Literal
 from typing import Any, List, Union
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -18,7 +18,13 @@ class Settings(BaseSettings):
     PROJECT_NAME: str = "AAROGEN"
     VERSION: str = "0.1.0"
     API_V1_PREFIX: str = "/api/v1"
-    ENVIRONMENT: str = Field(default="development", description="development, staging, production")
+    ENVIRONMENT: Literal["development", "testing", "staging", "production"] = "development"
+
+    @field_validator("ENVIRONMENT", mode="before")
+    @classmethod
+    def normalize_environment(cls, value):
+        normalized = str(value).strip().lower()
+        return {"prod": "production", "dev": "development", "test": "testing"}.get(normalized, normalized)
     DEBUG: bool = Field(default=True)
 
     @field_validator("DEBUG", mode="before")
@@ -47,6 +53,8 @@ class Settings(BaseSettings):
         default="postgresql+psycopg://medconnect:medconnect_secure_pw@localhost:5432/medconnect_db",
         description="Async PostgreSQL connection string"
     )
+    MIGRATION_DATABASE_URL: str | None = None
+
     DB_POOL_SIZE: int = 10
     DB_MAX_OVERFLOW: int = 20
     DB_POOL_TIMEOUT: int = 30
@@ -63,7 +71,10 @@ class Settings(BaseSettings):
     @classmethod
     def assemble_cors_origins(cls, v: Union[str, List[str]]) -> List[str]:
         if isinstance(v, str) and not v.startswith("["):
-            return [i.strip() for i in v.split(",")]
+            origins = [i.strip().rstrip("/") for i in v.split(",") if i.strip()]
+            if "*" in origins:
+                raise ValueError("CORS_ORIGINS cannot contain '*' when credentialed cookies are enabled")
+            return origins
         elif isinstance(v, (list, str)):
             return v
         raise ValueError(v)
@@ -83,7 +94,12 @@ class Settings(BaseSettings):
     OTP_EXPIRY_SECONDS: int = 300  # 5 minutes
     OTP_RESEND_COOLDOWN_SECONDS: int = 60  # 60 seconds
     OTP_MAX_ATTEMPTS: int = 5
-    SMS_PROVIDER: str = Field(default="mock", description="mock, twilio, gupshup")
+    SMS_PROVIDER: Literal["mock", "twilio"] = "mock"
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 465
+    SMTP_FROM: str = ""
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
     TWILIO_ACCOUNT_SID: str = ""
     TWILIO_AUTH_TOKEN: str = ""
     TWILIO_FROM_NUMBER: str = ""
@@ -95,17 +111,19 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_production_guards(self) -> "Settings":
         """Strict fail-safe validation to prevent insecure defaults in production."""
-        is_prod = self.ENVIRONMENT.lower() == "production"
+        is_prod = self.ENVIRONMENT in {"production", "staging"}
+        if "*" in self.CORS_ORIGINS:
+            raise ValueError("Credentialed CORS requires explicit origins")
 
         if is_prod:
-            if self.SECRET_KEY == INSECURE_DEFAULT_SECRET or len(self.SECRET_KEY) < 32:
+            if self.SECRET_KEY in {INSECURE_DEFAULT_SECRET, "dev-insecure-secret-key-change-in-production"} or len(self.SECRET_KEY) < 32 or "change" in self.SECRET_KEY.lower() or "replace" in self.SECRET_KEY.lower():
                 raise ValueError(
                     "FATAL SECURITY CONFIGURATION: In production mode, SECRET_KEY must be a "
                     "cryptographically secure secret with at least 32 characters, and cannot "
                     "use the development default."
                 )
 
-            if self.OTP_PEPPER == INSECURE_DEFAULT_PEPPER or len(self.OTP_PEPPER) < 32:
+            if self.OTP_PEPPER in {INSECURE_DEFAULT_PEPPER, self.SECRET_KEY} or len(self.OTP_PEPPER) < 32 or "replace" in self.OTP_PEPPER.lower():
                 raise ValueError(
                     "FATAL SECURITY CONFIGURATION: In production mode, OTP_PEPPER must be a "
                     "cryptographically secure secret with at least 32 characters, and cannot "

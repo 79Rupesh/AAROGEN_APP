@@ -14,9 +14,6 @@ export function Navbar() {
           {/* Brand */}
           <div className="flex items-center space-x-3">
             <Link href="/" className="flex items-center space-x-2">
-              <span className="h-8 w-8 rounded-lg bg-brand-600 flex items-center justify-center text-white font-bold text-lg shadow-sm">
-                +
-              </span>
               <span className="font-bold text-xl text-slate-900 tracking-tight">
                 AARO<span className="text-brand-600 font-medium">GEN</span>
               </span>

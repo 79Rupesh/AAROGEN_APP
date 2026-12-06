@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { usePatientPortalData } from "../hooks/usePatientPortalData";
 import { PatientPortalHeader } from "./PatientPortalHeader";
-import { LoadingSkeleton, StatusBadge, UnavailableBanner, UserAvatar } from "@/components/ui";
+import { LoadingSkeleton, StatusBadge, UserAvatar } from "@/components/ui";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { ShieldCheck } from "lucide-react";
 
 export function PatientProfileView() {
@@ -16,19 +17,50 @@ export function PatientProfileView() {
   });
   const [validationError, setValidationError] = useState<string | null>(null);
 
+  const [ready, setReady] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setReady(false);
+    setSaved(false);
+    setValidationError(null);
+    if (!user) return;
+    (async () => {
+      const res = await apiFetch("/patients/me/profile");
+      if (!res.ok) throw new Error(await getApiErrorMessage(res));
+      const data = await res.json();
+      if (current) {
+        setFormState({ dob: data.dob ?? "", gender: data.gender ?? "", address: data.address, emergencyContact: data.emergency_contact });
+        setReady(true);
+      }
+    })().catch((err: Error) => { if (current) setValidationError(err.message); });
+    return () => { current = false; };
+  }, [user, attempt]);
+
   if (isLoading) {
     return <LoadingSkeleton rows={5} />;
   }
 
-  function handleValidateAttempt(e: React.FormEvent) {
+  async function save(e: React.FormEvent) {
     e.preventDefault();
-    if (formState.emergencyContact && !/^\+?\d{10,15}$/.test(formState.emergencyContact.trim())) {
-      setValidationError("Emergency contact must be a valid 10–15 digit phone number.");
-      return;
+    setSaving(true);
+    setSaved(false);
+    setValidationError(null);
+    try {
+      const res = await apiFetch("/patients/me/profile", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dob: formState.dob || null, gender: formState.gender || null,
+          address: formState.address.trim(), emergency_contact: formState.emergencyContact.trim() }),
+      });
+      if (!res.ok) throw new Error(await getApiErrorMessage(res));
+      setSaved(true);
+    } catch (err) {
+      setValidationError(err instanceof Error ? err.message : "Unable to save profile.");
+    } finally {
+      setSaving(false);
     }
-    setValidationError(
-      "Profile updates cannot be saved yet because the backend patient profile endpoint (PUT /patients/me/profile) is not implemented."
-    );
   }
 
   return (
@@ -49,7 +81,7 @@ export function PatientProfileView() {
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-lg font-bold">{user?.full_name || "Authenticated Patient"}</h2>
               <StatusBadge
-                label={card?.permanent_patient_id ? "Verified Identity" : "Verification Pending"}
+                label={card?.permanent_patient_id ? "Health ID active" : "Health ID pending"}
                 tone={card?.permanent_patient_id ? "success" : "warning"}
               />
             </div>
@@ -92,13 +124,8 @@ export function PatientProfileView() {
 
       {/* Personal Demographics & Photo Upload (Honest Backend Dependency Notice) */}
       <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5">
-        <UnavailableBanner
-          title="Extended Profile Editing & Photo Upload Pending Backend API"
-          detail="AAROGEN does not fabricate profile saves. Changing Date of Birth, Gender, Address, Emergency Contact, or uploading a Profile Photo requires backend endpoints not yet exposed."
-          requirement="PUT /api/v1/patients/me/profile & POST /api/v1/patients/me/photo"
-        />
-
-        <form onSubmit={handleValidateAttempt} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <h3 className="font-semibold text-[#123D50]">Personal details</h3>
+        <form onSubmit={save} onChange={() => setSaved(false)} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-semibold text-[#123D50] mb-1">Date of Birth</label>
             <input
@@ -127,7 +154,7 @@ export function PatientProfileView() {
               type="text"
               value={formState.address}
               onChange={(e) => setFormState((s) => ({ ...s, address: e.target.value }))}
-              placeholder="Address not yet synced with backend"
+              placeholder="Your residential address"
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm text-[#172B36]"
             />
           </div>
@@ -135,6 +162,7 @@ export function PatientProfileView() {
             <label className="block text-xs font-semibold text-[#123D50] mb-1">Emergency Contact Phone</label>
             <input
               type="tel"
+              pattern="[+]?[0-9]{10,15}"
               value={formState.emergencyContact}
               onChange={(e) => setFormState((s) => ({ ...s, emergencyContact: e.target.value }))}
               placeholder="10-digit emergency contact number"
@@ -146,12 +174,14 @@ export function PatientProfileView() {
               {validationError}
             </div>
           )}
+          {saved && <p role="status" className="text-sm text-teal-800">Profile saved.</p>}
+          {!ready && validationError && <button type="button" onClick={() => setAttempt(attempt + 1)}>Retry loading profile</button>}
           <div className="sm:col-span-2 flex justify-end">
             <button
               type="submit"
-              className="px-4 py-2 rounded-xl bg-slate-200 text-[#123D50] text-xs font-semibold hover:bg-slate-300 transition-colors"
+              disabled={!ready || saving} className="px-4 py-2 rounded-xl bg-teal-700 text-white text-sm font-semibold disabled:opacity-50"
             >
-              Validate Profile Input
+              {saving ? "Saving…" : "Save profile"}
             </button>
           </div>
         </form>

@@ -89,7 +89,7 @@ export function PatientDashboardView() {
                 </h1>
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/15 backdrop-blur-sm text-[#DDF4EA] border border-white/25">
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  {user?.global_patient_id || card?.permanent_patient_id ? "Verified Patient" : "Verification Pending"}
+                  {user?.global_patient_id || card?.permanent_patient_id ? "Health ID active" : "Health ID pending"}
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-sky-100/90 mt-1.5">

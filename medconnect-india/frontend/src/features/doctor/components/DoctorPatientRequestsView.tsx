@@ -14,6 +14,7 @@ export function DoctorPatientRequestsView() {
   const [patientIdInput, setPatientIdInput] = useState("");
   const [labIdInput, setLabIdInput] = useState("");
   const [scopeInput, setScopeInput] = useState<"FULL_HISTORY" | "SINGLE_ORDER">("FULL_HISTORY");
+  const [orderId, setOrderId] = useState("");
   const [purposeInput, setPurposeInput] = useState("");
   const [durationInput, setDurationInput] = useState(72);
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -49,6 +50,7 @@ export function DoctorPatientRequestsView() {
         permanent_patient_id: patientIdInput.trim().toUpperCase(),
         disclosing_laboratory_id: labIdInput,
         scope: scopeInput,
+        order_id: scopeInput === "SINGLE_ORDER" ? orderId.trim() : undefined,
         purpose: purposeInput.trim(),
         duration_hours: durationInput,
       });
@@ -57,6 +59,7 @@ export function DoctorPatientRequestsView() {
         text: "Access request submitted as PENDING. Records remain locked until the patient explicitly approves.",
       });
       setPatientIdInput("");
+      setOrderId("");
       setPurposeInput("");
       await refresh();
     } catch (err: unknown) {
@@ -127,6 +130,13 @@ export function DoctorPatientRequestsView() {
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-[#172B36]"
             />
           </div>
+          {scopeInput === "SINGLE_ORDER" && (
+            <label className="block text-xs font-semibold">Diagnostic order ID
+              <input required value={orderId} onChange={(e) => setOrderId(e.target.value)}
+                placeholder="Order UUID provided by the patient or laboratory"
+                className="mt-1 w-full rounded-xl border border-slate-300 p-2 text-sm" />
+            </label>
+          )}
           <div className="sm:col-span-2 lg:col-span-4">
             <label className="block text-xs font-semibold text-[#123D50] mb-1">Clinical Purpose</label>
             <input

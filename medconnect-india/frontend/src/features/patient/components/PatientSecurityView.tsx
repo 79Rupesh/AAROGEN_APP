@@ -1,11 +1,12 @@
 "use client";
 
+import { AccountSessions } from "@/components/AccountSessions";
 import React, { useState } from "react";
 import { usePatientPortalData } from "../hooks/usePatientPortalData";
 import { patientService } from "../services/patient.service";
 import { PatientPortalHeader } from "./PatientPortalHeader";
 import { PatientVaultPanel } from "./PatientVaultPanel";
-import { ActivityTimeline, EmptyState, StatusBadge, UnavailableBanner } from "@/components/ui";
+import { ActivityTimeline, EmptyState, StatusBadge } from "@/components/ui";
 import { KeyRound, Lock, ShieldCheck } from "lucide-react";
 
 export function PatientSecurityView() {
@@ -53,7 +54,7 @@ export function PatientSecurityView() {
             <h2 className="text-sm font-bold text-[#123D50]">Account Security</h2>
           </div>
           <StatusBadge
-            label={card?.permanent_patient_id ? "Patient Identity Verified" : "Verification Pending"}
+            label={card?.permanent_patient_id ? "Health ID issued" : "Verification Pending"}
             tone={card?.permanent_patient_id ? "success" : "warning"}
           />
         </div>
@@ -92,19 +93,7 @@ export function PatientSecurityView() {
 
       <PatientVaultPanel />
 
-      {/* B & C. Active Sessions & Login History */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <UnavailableBanner
-          title="Multi-Device Active Sessions Pending Backend API"
-          detail="Your current session is protected by HttpOnly cookies. Listing and remotely terminating other active device sessions requires a dedicated session-management endpoint."
-          requirement="GET /api/v1/auth/sessions & DELETE /api/v1/auth/sessions/{id}"
-        />
-        <UnavailableBanner
-          title="Login History Log Pending Backend API"
-          detail="AAROGEN does not fabricate device or IP login history. Detailed historical login events await a dedicated audit endpoint."
-          requirement="GET /api/v1/auth/login-history"
-        />
-      </div>
+      <AccountSessions />
 
       {/* D & E. Security Alerts & Data Access Overview */}
       <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">

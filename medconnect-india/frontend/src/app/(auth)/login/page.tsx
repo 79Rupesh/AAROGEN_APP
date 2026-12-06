@@ -6,7 +6,8 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { getDefaultRouteForUser } from "@/lib/navigation";
 import { PasswordField } from "@/components/ui";
-import { ShieldCheck, CreditCard, Stethoscope, FlaskConical } from "lucide-react";
+import { BrandLogo } from "@/components/BrandLogo";
+import Image from "next/image";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -26,7 +27,7 @@ export default function LoginPage() {
       const result = await login(email, password);
       if (result.success) {
         // The server remains authoritative; this only selects the matching UI entry point.
-        router.push(getDefaultRouteForUser(result.user ?? null));
+        router.replace(getDefaultRouteForUser(result.user ?? null));
       } else {
         setError(result.error || "Authentication failed");
       }
@@ -41,11 +42,9 @@ export default function LoginPage() {
       <div className="lg:col-span-6 p-6 sm:p-10 flex flex-col justify-center">
         <div className="mb-7">
           <div className="inline-flex items-center gap-2 mb-3">
-            <span className="h-8 w-8 rounded-lg bg-[#123D50] flex items-center justify-center text-[#DDF4EA] font-bold">
-              +
-            </span>
+            <BrandLogo size={38} priority />
             <span className="font-bold text-lg text-[#123D50]">
-              AARO<span className="text-[#087E8B]">GEN</span>
+              AARO<span className="text-[#12B8DC]">GEN</span>
             </span>
           </div>
           <h1 className="text-2xl font-bold text-[#172B36] tracking-tight">Log in to your account</h1>
@@ -63,7 +62,7 @@ export default function LoginPage() {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+        <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1">
             <label htmlFor="email" className="block text-xs font-semibold text-[#172B36]">
               Registered Email Address <span className="text-rose-600">*</span>
@@ -92,8 +91,8 @@ export default function LoginPage() {
             <Link href="/patient/recover" className="font-semibold text-[#087E8B] hover:underline">
               Recover Health ID
             </Link>
-            <Link href="/contact" className="text-[#647782] hover:text-[#123D50]">
-              Need help signing in?
+            <Link href="/reset-password" className="text-[#647782] hover:text-[#123D50]">
+              Forgot password?
             </Link>
           </div>
 
@@ -121,43 +120,16 @@ export default function LoginPage() {
         </div>
       </div>
 
-      {/* Right: Platform Preview Panel (Vesper-inspired Medical Navy) */}
-      <div className="hidden lg:flex lg:col-span-6 bg-gradient-to-br from-[#123D50] to-[#087E8B] p-10 text-white flex-col justify-between">
-        <div className="space-y-2">
-          <div className="text-xs font-semibold uppercase tracking-wider text-[#DDF4EA]">
-            Connected Healthcare Platform
-          </div>
-          <h2 className="text-2xl font-bold leading-snug">
-            One secure account for health cards, reports &amp; clinical workflows
-          </h2>
-          <p className="text-xs text-slate-200 leading-relaxed">
-            Authenticated via HttpOnly cookies with CSRF protection and zero localStorage tokens.
+      <aside className="relative hidden overflow-hidden bg-[#103848] lg:col-span-6 lg:block">
+        <Image src="/assets/doctor-reviewing-reports.webp" alt="" fill sizes="(min-width: 1024px) 500px, 0px" priority className="object-cover" />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#092c38] via-[#113841]/45 to-transparent" />
+        <div className="absolute inset-x-0 bottom-0 p-10 text-white">
+          <h2 className="text-3xl font-semibold tracking-tight">Your care, connected.</h2>
+          <p className="mt-3 max-w-sm text-sm leading-relaxed text-teal-50">
+            Find your reports, review patient requests or open your laboratory worklist from one account.
           </p>
         </div>
-
-        <div className="bg-white/10 border border-white/15 rounded-2xl p-5 space-y-3 text-xs">
-          <div className="flex items-center justify-between pb-2 border-b border-white/15">
-            <span className="font-bold text-[#DDF4EA]">Role Workspaces</span>
-            <span className="px-2 py-0.5 rounded-full bg-white/15 text-[10px]">RBAC + RLS</span>
-          </div>
-          <div className="flex items-center gap-2.5">
-            <CreditCard className="w-4 h-4 text-[#DDF4EA]" />
-            <span>Patient Portal: Permanent Health ID, QR Card &amp; Encrypted Vault</span>
-          </div>
-          <div className="flex items-center gap-2.5">
-            <Stethoscope className="w-4 h-4 text-[#DDF4EA]" />
-            <span>Doctor Portal: Consent Requests &amp; Ed25519 Verification</span>
-          </div>
-          <div className="flex items-center gap-2.5">
-            <FlaskConical className="w-4 h-4 text-[#DDF4EA]" />
-            <span>Laboratory Suite: Intake, QC, Signing &amp; Inventory</span>
-          </div>
-          <div className="flex items-center gap-2.5 pt-1 text-[#DDF4EA]">
-            <ShieldCheck className="w-4 h-4" />
-            <span>Zero-Knowledge PDF Decryption in Browser</span>
-          </div>
-        </div>
-      </div>
+      </aside>
     </div>
   );
 }

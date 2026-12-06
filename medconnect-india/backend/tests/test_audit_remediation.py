@@ -8,7 +8,8 @@ from app.models.user import User
 from app.models.laboratory import Laboratory, LaboratoryMembership, LaboratoryRole
 from app.models.patient import GlobalPatient, LabPatientRecord
 from app.models.consent import ConsentGrant, ConsentStatus, ConsentScope
-from app.core.security import hash_password, create_access_token
+from session_helpers import issue_test_token
+from app.core.security import hash_password
 from app.core.config import settings
 from app.core import crypto
 from app.services.report_generator import ClinicalReportGenerator
@@ -34,7 +35,8 @@ async def test_consent_revocation_and_break_glass_authorization(client: AsyncCli
         await session.flush()
 
         # Lab A Pathologist
-        pathologist = User(email=f"path_{uid}@lab-a.in", password_hash=hash_password("Pass123!"), full_name="Pathologist Dr.", is_active=True)
+        pathologist = User(email=f"path_{uid}@lab-a.in", password_hash=hash_password("Pass123!"), full_name="Pathologist Dr.", is_active=True, is_doctor=True,
+                           is_doctor_verified=True, doctor_nmc_number="NMC-99999")
         # Unaffiliated outsider
         outsider = User(email=f"outsider_{uid}@example.com", password_hash=hash_password("Pass123!"), full_name="Outsider Patient", is_active=True)
         session.add_all([pathologist, outsider])
@@ -52,8 +54,8 @@ async def test_consent_revocation_and_break_glass_authorization(client: AsyncCli
         pathologist_id = str(pathologist.id)
         outsider_id = str(outsider.id)
 
-    pathologist_headers = {"Authorization": f"Bearer {create_access_token(subject=pathologist_id, claims={'laboratory_id': lab_a_id})}"}
-    outsider_headers = {"Authorization": f"Bearer {create_access_token(subject=outsider_id)}"}
+    pathologist_headers = {"Authorization": f"Bearer {await issue_test_token(subject=pathologist_id, claims={'laboratory_id': lab_a_id})}"}
+    outsider_headers = {"Authorization": f"Bearer {await issue_test_token(subject=outsider_id)}"}
 
     # 1. Create a consent grant as Pathologist in Lab A
     create_res = await client.post(
@@ -175,7 +177,7 @@ def test_report_generator_content_hash_binding():
 
 
 @pytest.mark.asyncio
-async def test_password_reset_token_suppression_in_production(client: AsyncClient):
+async def test_password_reset_token_suppression_in_production(client: AsyncClient, reset_outbox):
     uid = uuid.uuid4().hex[:6]
     test_email = f"reset_test_{uid}@example.com"
 
@@ -196,7 +198,8 @@ async def test_password_reset_token_suppression_in_production(client: AsyncClien
         settings.ENVIRONMENT = "development"
         res_dev = await client.post("/api/v1/auth/password-reset/request", json={"email": test_email})
         assert res_dev.status_code == 200
-        assert "dev_reset_token" in res_dev.json(), "dev_reset_token should be provided in development for local testing"
+        assert "dev_reset_token" not in res_dev.json()
+        assert reset_outbox[-1][0] == test_email
     finally:
         settings.ENVIRONMENT = original_env
 

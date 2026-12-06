@@ -1,10 +1,18 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
+  distDir: process.env.NEXT_DIST_DIR || '.next',
   reactStrictMode: true,
   poweredByHeader: false,
   eslint: {
     ignoreDuringBuilds: true,
+  },
+  async rewrites() {
+    // Browser requests stay on the frontend origin.  This is essential when a
+    // developer opens the app through a LAN address: 127.0.0.1 would otherwise
+    // mean the visitor's computer, not the machine hosting the API.
+    const backend = (process.env.API_INTERNAL_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+    return [{ source: "/api/v1/:path*", destination: `${backend}/api/v1/:path*` }];
   },
   async headers() {
     return [
@@ -13,7 +21,7 @@ const nextConfig = {
         headers: [
           {
             key: 'Content-Security-Policy',
-            value: "default-src 'self'; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-src 'self' blob:; worker-src 'self'; manifest-src 'self'; connect-src 'self' http://127.0.0.1:8000 http://localhost:8000 https://api.medconnect.in; object-src 'none';",
+            value: `default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; script-src 'self' ${process.env.NODE_ENV === 'development' ? "'unsafe-eval' " : ""}'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-src 'self' blob:; worker-src 'self'; manifest-src 'self'; connect-src 'self'; object-src 'none';`,
           },
           {
             key: 'X-Content-Type-Options',

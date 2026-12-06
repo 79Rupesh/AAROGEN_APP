@@ -101,7 +101,7 @@ export interface LaboratorySummary {
 export interface ConsentCreatePayload {
   global_patient_id: string;
   requesting_tenant_id: string;
-  scope: "SINGLE_ORDER" | "ALL_RECORDS";
+  scope: "SINGLE_ORDER" | "FULL_HISTORY";
   order_id?: string;
   duration_hours: number;
 }

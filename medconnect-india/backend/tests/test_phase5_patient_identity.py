@@ -137,7 +137,7 @@ async def test_patient_self_registration_end_to_end(client: AsyncClient):
         "full_name": patient_name,
         "phone_number": test_mobile,
         "otp_code": valid_otp,
-        "email": f"pooja_{secrets.token_hex(4)}@medconnect.local",
+        "email": f"pooja_{secrets.token_hex(4)}@example.in",
         "password": "SecurePassword#2026"
     })
     assert reg_res.status_code == 201, reg_res.text
@@ -529,7 +529,7 @@ def test_client_ip_anti_spoofing():
     # 2. Trusted proxy peer (127.0.0.1) passing authentic client IP
     trusted_req = DummyRequest("127.0.0.1", {"x-forwarded-for": "203.0.113.195, 10.0.0.1"})
     extracted_trusted = extract_client_ip(trusted_req)
-    assert extracted_trusted == "203.0.113.195", "Trusted proxy forwarded IP must be extracted correctly"
+    assert extracted_trusted == "10.0.0.1", "Stop at the first untrusted hop when reading the forwarding chain"
 
 
 def test_transposition_checksum_mathematical_bounds():

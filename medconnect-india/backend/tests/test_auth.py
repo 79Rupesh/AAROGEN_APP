@@ -52,6 +52,7 @@ async def test_user_registration_and_login_flow(client: AsyncClient):
     new_headers = {"Authorization": f"Bearer {new_tokens['access_token']}"}
     logout_res = await client.post("/api/v1/auth/logout", headers=new_headers)
     assert logout_res.status_code == 200
+    assert (await client.get("/api/v1/auth/me", headers=new_headers)).status_code == 401
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Optional, List
 from sqlalchemy import String, Boolean, Integer, DateTime, ForeignKey
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -17,6 +17,9 @@ class User(Base, TimestampMixin):
         primary_key=True,
         default=uuid.uuid4
     )
+    account_type: Mapped[str] = mapped_column(String(16), nullable=False, server_default="PATIENT")
+    profile_encrypted: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True, deferred=True)
+
     email: Mapped[str] = mapped_column(
         String(255),
         unique=True,

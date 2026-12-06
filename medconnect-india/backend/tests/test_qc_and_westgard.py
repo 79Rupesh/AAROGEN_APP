@@ -4,7 +4,8 @@ from httpx import AsyncClient
 from app.core.database import AsyncSessionLocal
 from app.models.user import User
 from app.models.laboratory import Laboratory, LaboratoryMembership, LaboratoryRole
-from app.core.security import hash_password, create_access_token
+from session_helpers import issue_test_token
+from app.core.security import hash_password
 from app.services.qc_engine import WestgardQCEngine
 
 
@@ -76,7 +77,7 @@ async def test_qc_api_workflow_and_rls(client: AsyncClient):
         lab_b_id = str(lab_b.id)
         user_a_id = str(user_a.id)
 
-    headers_a = {"Authorization": f"Bearer {create_access_token(subject=user_a_id, claims={'laboratory_id': lab_a_id})}"}
+    headers_a = {"Authorization": f"Bearer {await issue_test_token(subject=user_a_id, claims={'laboratory_id': lab_a_id})}"}
 
     # 1. Register QC Lot
     lot_payload = {

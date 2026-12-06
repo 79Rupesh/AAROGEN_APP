@@ -1,11 +1,12 @@
 "use client";
 
+import { AccountSessions } from "@/components/AccountSessions";
 import React, { useState } from "react";
 import { useDoctorPortalData } from "../hooks/useDoctorPortalData";
 import { doctorService } from "../services/doctor.service";
 import { DoctorPortalHeader } from "./DoctorPortalHeader";
 import { DoctorVaultPanel } from "./DoctorVaultPanel";
-import { StatusBadge, UnavailableBanner } from "@/components/ui";
+import { StatusBadge } from "@/components/ui";
 import { KeyRound, Lock } from "lucide-react";
 
 export function DoctorSettingsView() {
@@ -71,11 +72,8 @@ export function DoctorSettingsView() {
 
       <DoctorVaultPanel overview={overview} onChanged={refresh} />
 
-      <UnavailableBanner
-        title="Multi-Device Sessions & Notification Preferences Pending Backend API"
-        detail="Listing/terminating other active sessions and saving custom notification preferences await dedicated backend endpoints."
-        requirement="GET /api/v1/auth/sessions & PUT /api/v1/doctors/settings/preferences"
-      />
+      <AccountSessions />
+
     </div>
   );
 }

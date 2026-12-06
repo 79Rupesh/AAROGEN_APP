@@ -13,6 +13,7 @@ export function AdminOrganizationsView() {
   const [search, setSearch] = useState("");
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
+  const [ownerEmail, setOwnerEmail] = useState("");
   const [license, setLicense] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -44,10 +45,11 @@ export function AdminOrganizationsView() {
         name: name.trim(),
         code: code.trim().toUpperCase(),
         license_number: license.trim(),
+        owner_email: ownerEmail.trim(),
       });
       setName("");
       setCode("");
-      setLicense("");
+      setLicense(""); setOwnerEmail("");
       setMsg({ type: "success", text: "Laboratory organization onboarded via backend API." });
       await loadLabs();
     } catch (err: unknown) {
@@ -93,6 +95,7 @@ export function AdminOrganizationsView() {
             placeholder="Unique Code (e.g. LAB-MUM-01) *"
             className="px-3 py-2 rounded-xl border border-slate-300 font-mono text-xs uppercase"
           />
+          <input type="email" required aria-label="Owner’s registered email" value={ownerEmail} onChange={e => setOwnerEmail(e.target.value)} placeholder="Owner’s registered email" className="rounded-xl border px-3 py-2 text-xs" />
           <input
             type="text"
             required

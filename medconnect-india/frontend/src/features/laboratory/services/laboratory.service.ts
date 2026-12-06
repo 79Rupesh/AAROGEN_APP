@@ -1,4 +1,4 @@
-import { apiFetch } from "@/lib/api";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { endpoints } from "@/lib/api/endpoints";
 import type {
   LabCatalogRow,
@@ -56,14 +56,14 @@ export async function getLaboratoryMetrics(laboratoryId: string): Promise<Labora
 export const laboratoryService = {
   async getPatients(labId: string): Promise<LabPatientRow[]> {
     const res = await apiFetch(endpoints.laboratories.patients(labId));
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error(await getApiErrorMessage(res));
     const d = await res.json();
     return Array.isArray(d) ? d : [];
   },
 
   async registerPatient(
     labId: string,
-    payload: { full_name: string; phone: string; blood_group?: string; gender: string }
+    payload: { dob?: string; birth_year?: number; full_name: string; phone_number: string; permanent_patient_id?: string; blood_group?: string; gender: string }
   ): Promise<{ lab_mrn?: string; permanent_patient_id?: string }> {
     const res = await apiFetch(endpoints.laboratories.patients(labId), {
       method: "POST",
@@ -79,7 +79,7 @@ export const laboratoryService = {
     const res = await apiFetch(endpoints.laboratories.patientLookup, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ phone }),
+      body: JSON.stringify({ phone_number: phone }),
     });
     const d = await res.json();
     if (!res.ok) throw new Error(d.detail || "Patient lookup failed.");
@@ -88,14 +88,14 @@ export const laboratoryService = {
 
   async getCatalog(labId: string): Promise<LabCatalogRow[]> {
     const res = await apiFetch(endpoints.laboratories.catalog(labId));
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error(await getApiErrorMessage(res));
     const d = await res.json();
     return Array.isArray(d) ? d : [];
   },
 
   async addCatalogTest(
     labId: string,
-    payload: { code: string; name: string; department: string; specimen_type: string; price: number }
+    payload: { reference_ranges?: Record<string, unknown>; code: string; name: string; department: string; specimen_type: string; price: number }
   ): Promise<LabCatalogRow> {
     const res = await apiFetch(endpoints.laboratories.catalog(labId), {
       method: "POST",
@@ -110,7 +110,7 @@ export const laboratoryService = {
   async createOrder(
     labId: string,
     payload: { lab_patient_record_id: string; test_codes: string[] }
-  ): Promise<{ order_number?: string; barcode?: string }> {
+  ): Promise<{ id: string; order_number: string; samples: { barcode: string }[] }> {
     const res = await apiFetch(endpoints.laboratories.orders(labId), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -132,7 +132,7 @@ export const laboratoryService = {
 
   async ingestResult(
     labId: string,
-    payload: { barcode: string; parameter_code: string; raw_value: string; unit?: string; reference_range?: string }
+    payload: { barcode: string; parameter_code: string; parameter_name: string; raw_value: string; remark?: string; numeric_value?: number; unit?: string }
   ): Promise<Record<string, unknown>> {
     const res = await apiFetch(endpoints.laboratories.ingestResult(labId), {
       method: "POST",
@@ -140,64 +140,60 @@ export const laboratoryService = {
       body: JSON.stringify(payload),
     });
     const d = await res.json();
-    if (!res.ok) throw new Error(d.detail || "Result entry failed.");
+    if (!res.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Check the sample and parameter values.");
     return d;
   },
 
-  async reviewResult(labId: string, payload: { result_id: string; action: "APPROVE" | "REJECT"; notes?: string }) {
+  async receiveSample(labId: string, barcode: string) {
+    const res = await apiFetch(`/laboratories/${labId}/samples/${encodeURIComponent(barcode.trim())}/receive`, { method: "POST" });
+    if (!res.ok) throw new Error(await getApiErrorMessage(res));
+  },
+
+  async reviewResult(labId: string, resultId: string) {
     const res = await apiFetch(endpoints.laboratories.reviewResult(labId), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ result_ids: [resultId] }),
     });
-    if (!res.ok) throw new Error(await parseError(res, "Result review action failed."));
-    return res.json();
+    if (!res.ok) throw new Error(await getApiErrorMessage(res));
   },
 
-  async verifyResult(labId: string, payload: { result_id: string; notes?: string }) {
+  async verifyResult(labId: string, resultId: string) {
     const res = await apiFetch(endpoints.laboratories.verifyResult(labId), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ result_ids: [resultId] }),
     });
-    if (!res.ok) throw new Error(await parseError(res, "Result verification failed."));
-    return res.json();
-  },
-
-  async signReport(labId: string, payload: { order_id: string }) {
-    const res = await apiFetch(endpoints.laboratories.signReport(labId), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) throw new Error(await parseError(res, "Report digital signing failed."));
-    return res.json();
+    if (!res.ok) throw new Error(await getApiErrorMessage(res));
   },
 
   async getReagents(labId: string): Promise<LabReagentRow[]> {
     const res = await apiFetch(endpoints.laboratories.reagents(labId));
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error(await getApiErrorMessage(res));
     const d = await res.json();
     return Array.isArray(d) ? d : [];
   },
 
   async getResources(labId: string): Promise<LabResourceRow[]> {
     const res = await apiFetch(endpoints.laboratories.resources(labId));
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error(await getApiErrorMessage(res));
     const d = await res.json();
     return Array.isArray(d) ? d : [];
   },
 
   async getQcLots(labId: string): Promise<LabQcLotRow[]> {
     const res = await apiFetch(endpoints.laboratories.qcLots(labId));
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error(await getApiErrorMessage(res));
     const d = await res.json();
     return Array.isArray(d) ? d : [];
   },
 
+  async addMember(labId: string, email: string, role: string) {
+    const res = await apiFetch(endpoints.laboratories.members(labId), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, role }),
+    });
+    if (!res.ok) throw new Error(await getApiErrorMessage(res));
+  },
+
   async getMembers(labId: string): Promise<LabMemberRow[]> {
     const res = await apiFetch(endpoints.laboratories.members(labId));
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error(await getApiErrorMessage(res));
     const d = await res.json();
     return Array.isArray(d) ? d : [];
   },

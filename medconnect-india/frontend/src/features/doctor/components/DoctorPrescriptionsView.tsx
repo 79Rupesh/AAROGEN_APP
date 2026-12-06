@@ -3,7 +3,8 @@
 import React, { useState } from "react";
 import { useDoctorPortalData } from "../hooks/useDoctorPortalData";
 import { DoctorPortalHeader } from "./DoctorPortalHeader";
-import { EmptyState, UnavailableBanner } from "@/components/ui";
+import { ClinicalHistory } from "@/features/patient/components/ClinicalHistory";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { FileSignature, Plus, Trash2 } from "lucide-react";
 
 interface MedicineItem {
@@ -25,7 +26,7 @@ const EMPTY_MED: MedicineItem = {
 };
 
 export function DoctorPrescriptionsView() {
-  const { patients } = useDoctorPortalData();
+  const { patients, overview } = useDoctorPortalData();
   const [patientId, setPatientId] = useState("");
   const [medicines, setMedicines] = useState<MedicineItem[]>([{ ...EMPTY_MED }]);
   const [advice, setAdvice] = useState("");
@@ -43,7 +44,10 @@ export function DoctorPrescriptionsView() {
     setMedicines((prev) => prev.map((m, i) => (i === idx ? { ...m, [field]: value } : m)));
   }
 
-  function handleValidate(e: React.FormEvent) {
+  const [saving, setSaving] = useState(false);
+  const [revision, setRevision] = useState(0);
+
+  async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     if (!patientId) {
       setNotice("Please select an authorized patient first.");
@@ -54,9 +58,19 @@ export function DoctorPrescriptionsView() {
       setNotice("Please fill Medicine Name, Dosage, Frequency, and Duration for every row.");
       return;
     }
-    setNotice(
-      "Prescription validated locally. Submission & digital signature require the backend prescription API (POST /api/v1/doctors/prescriptions)."
-    );
+    setSaving(true);
+    setNotice(null);
+    try {
+      const res = await apiFetch("/doctors/clinical-entries", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ consent_id: patientId, details: { kind: "Prescription", medicines, advice } }),
+      });
+      if (!res.ok) throw new Error(await getApiErrorMessage(res));
+      setNotice("Record saved to the patient’s medical history.");
+      setMedicines([{ ...EMPTY_MED }]); setAdvice("");
+      setRevision(v => v + 1);
+    } catch (err) { setNotice(err instanceof Error ? err.message : "Unable to save clinical record."); }
+    finally { setSaving(false); }
   }
 
   return (
@@ -67,13 +81,9 @@ export function DoctorPrescriptionsView() {
         currentPage="Prescriptions"
       />
 
-      <UnavailableBanner
-        title="Prescription Submission & PDF Signing Pending Backend API"
-        detail="AAROGEN never fabricates prescriptions, dosages, or digital signatures. This validated builder is ready for backend prescription endpoints."
-        requirement="GET /api/v1/doctors/prescriptions & POST /api/v1/doctors/prescriptions"
-      />
+      <p className="rounded-xl bg-teal-50 p-3 text-sm text-teal-900">Recording care requires verified doctor registration and active patient permission.</p>
 
-      <form onSubmit={handleValidate} className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm hover:shadow-md transition-shadow space-y-5">
+      <form onSubmit={handleSave} className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm hover:shadow-md transition-shadow space-y-5">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2.5 text-sm font-bold text-[#123D50]">
             <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#E1EEF4] to-[#DDF4EA] text-[#087E8B] flex items-center justify-center">
@@ -99,8 +109,8 @@ export function DoctorPrescriptionsView() {
             className="w-full sm:w-96 px-3 py-2 rounded-xl border border-slate-300 text-xs text-[#172B36] bg-white"
           >
             <option value="">Select authorized patient...</option>
-            {patients.map((p) => (
-              <option key={p.consent_id} value={p.global_patient_id}>
+            {patients.filter(p => p.clinical_access).map((p) => (
+              <option key={p.consent_id} value={p.consent_id}>
                 {p.full_name} ({p.permanent_patient_id})
               </option>
             ))}
@@ -182,19 +192,16 @@ export function DoctorPrescriptionsView() {
         {notice && <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">{notice}</div>}
 
         <button
-          type="submit"
+          type="submit" disabled={saving || !overview?.is_doctor_verified || !patientId}
           className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-[#123D50] text-xs font-semibold"
         >
-          Validate Prescription
+          Save prescription
         </button>
       </form>
 
       <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
         <h2 className="text-sm font-bold text-[#123D50]">Prescription History</h2>
-        <EmptyState
-          title="No Recorded Prescriptions"
-          description="Submitted prescriptions will appear here once backend prescription persistence is connected."
-        />
+        <ClinicalHistory doctor kind="Prescription" revision={revision} />
       </section>
     </div>
   );

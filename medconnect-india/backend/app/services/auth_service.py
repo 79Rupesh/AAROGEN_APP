@@ -5,6 +5,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.exc import IntegrityError
 
 from app.models.user import User
 from app.models.laboratory import LaboratoryMembership
@@ -46,10 +47,17 @@ async def register_user(
         full_name=data.full_name.strip(),
         phone_number=data.phone_number.strip() if data.phone_number else None,
         is_active=True,
+        account_type=data.account_type,
         is_platform_admin=False
     )
     session.add(user)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        await session.rollback()
+        if getattr(exc.orig, "sqlstate", None) == "23505":
+            raise HTTPException(status_code=409, detail="Email is already registered") from exc
+        raise
 
     await record_audit_event(
         session,
@@ -75,8 +83,8 @@ async def authenticate_user(
     now = datetime.now(timezone.utc)
 
     # Fetch user by email
-    stmt = select(User).where(User.email == clean_email).options(
-        selectinload(User.memberships)
+    stmt = select(User).where(User.email == clean_email).with_for_update().options(
+        selectinload(User.memberships).selectinload(LaboratoryMembership.laboratory)
     )
     result = await session.execute(stmt)
     user = result.scalar_one_or_none()
@@ -91,6 +99,7 @@ async def authenticate_user(
             user_agent=user_agent,
             details={"email": clean_email, "reason": "user_not_found"}
         )
+        await session.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password"
@@ -107,6 +116,7 @@ async def authenticate_user(
             user_agent=user_agent,
             details={"reason": "account_locked", "remaining_minutes": remaining_minutes}
         )
+        await session.commit()
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Account is temporarily locked due to repeated failed attempts. Please try again in {remaining_minutes} minutes."
@@ -120,8 +130,6 @@ async def authenticate_user(
             user.locked_until = now + timedelta(minutes=15)
             lock_message = " Account has been temporarily locked for 15 minutes."
 
-        await session.commit()
-
         await record_audit_event(
             session,
             event_type="LOGIN_FAILED",
@@ -130,6 +138,7 @@ async def authenticate_user(
             user_agent=user_agent,
             details={"attempts": user.failed_login_attempts}
         )
+        await session.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Invalid email or password.{lock_message}"
@@ -145,6 +154,7 @@ async def authenticate_user(
             user_agent=user_agent,
             details={"reason": "user_deactivated"}
         )
+        await session.commit()
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is deactivated. Please contact laboratory administrator."
@@ -160,7 +170,7 @@ async def authenticate_user(
         if user.is_platform_admin:
             resolved_lab_id = active_laboratory_id
         else:
-            active_memberships = [m for m in user.memberships if m.is_active and m.laboratory_id == active_laboratory_id]
+            active_memberships = [m for m in user.memberships if m.is_active and m.laboratory.is_active and m.laboratory_id == active_laboratory_id]
             if not active_memberships:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
@@ -168,20 +178,20 @@ async def authenticate_user(
                 )
             resolved_lab_id = active_laboratory_id
     elif user.memberships:
-        active_memberships = [m for m in user.memberships if m.is_active]
+        active_memberships = [m for m in user.memberships if m.is_active and m.laboratory.is_active]
         if active_memberships:
             resolved_lab_id = active_memberships[0].laboratory_id
 
     # Create server-side UserSession
     raw_session_token = generate_secure_token(32)
     session_hash = hash_token(raw_session_token)
-    session_expires = now + timedelta(days=1)
+    session_expires = now + timedelta(days=7)
 
     user_session = UserSession(
         user_id=user.id,
         active_laboratory_id=resolved_lab_id,
         session_token_hash=session_hash,
-        user_agent=user_agent,
+        user_agent=user_agent[:512] if user_agent else None,
         ip_address=ip_address,
         is_revoked=False,
         expires_at=session_expires
@@ -191,7 +201,7 @@ async def authenticate_user(
 
     # Create rotating RefreshToken
     raw_refresh_token = generate_secure_token(48)
-    token_family = uuid.uuid4()
+    token_family = user_session.id
     refresh_hash = hash_token(raw_refresh_token)
     refresh_expires = now + timedelta(days=7)
 
@@ -220,8 +230,6 @@ async def authenticate_user(
         expires_delta=timedelta(minutes=15)
     )
 
-    await session.commit()
-
     await record_audit_event(
         session,
         event_type="LOGIN_SUCCESS",
@@ -231,6 +239,7 @@ async def authenticate_user(
         user_agent=user_agent,
         details={"session_id": str(user_session.id)}
     )
+    await session.commit()
 
     return user, TokenResponse(
         access_token=access_token,
@@ -251,7 +260,7 @@ async def refresh_user_tokens(
     now = datetime.now(timezone.utc)
     token_h = hash_token(refresh_token_str)
 
-    stmt = select(RefreshToken).where(RefreshToken.token_hash == token_h)
+    stmt = select(RefreshToken).where(RefreshToken.token_hash == token_h).with_for_update()
     result = await session.execute(stmt)
     token_record = result.scalar_one_or_none()
 
@@ -270,14 +279,14 @@ async def refresh_user_tokens(
 
     # Reuse detection (Replay attack prevention)
     if token_record.is_revoked:
-        # Revoke entire token family!
+        await session.execute(
+            update(UserSession).where(UserSession.id == token_record.token_family).values(is_revoked=True)
+        )
         await session.execute(
             update(RefreshToken)
             .where(RefreshToken.token_family == token_record.token_family)
             .values(is_revoked=True)
         )
-        await session.commit()
-
         await record_audit_event(
             session,
             event_type="SECURITY_ALERT_TOKEN_REUSE",
@@ -286,6 +295,7 @@ async def refresh_user_tokens(
             user_agent=user_agent,
             details={"token_family": str(token_record.token_family)}
         )
+        await session.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Suspicious token reuse detected. All sessions in this chain have been terminated."
@@ -297,11 +307,16 @@ async def refresh_user_tokens(
             detail="Refresh token has expired"
         )
 
+    login_session = await session.get(UserSession, token_record.token_family, with_for_update=True)
+    if (not login_session or login_session.user_id != token_record.user_id
+            or login_session.is_revoked or login_session.expires_at <= now):
+        raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
+
     # Invalidate current refresh token
     token_record.is_revoked = True
 
     # Validate user is still active
-    user_stmt = select(User).where(User.id == token_record.user_id).options(selectinload(User.memberships))
+    user_stmt = select(User).where(User.id == token_record.user_id).options(selectinload(User.memberships).selectinload(LaboratoryMembership.laboratory))
     user_res = await session.execute(user_stmt)
     user = user_res.scalar_one_or_none()
 
@@ -318,15 +333,15 @@ async def refresh_user_tokens(
         token_family=token_record.token_family,
         token_hash=hash_token(new_raw_refresh),
         is_revoked=False,
-        expires_at=now + timedelta(days=7),
+        expires_at=login_session.expires_at,
         created_at=now
     )
     session.add(new_token_record)
 
     # Generate fresh access token
-    claims = {"is_platform_admin": user.is_platform_admin}
-    active_mems = [m for m in user.memberships if m.is_active]
-    lab_id = active_mems[0].laboratory_id if active_mems else None
+    claims = {"session_id": str(login_session.id), "is_platform_admin": user.is_platform_admin}
+    active_mems = [m for m in user.memberships if m.is_active and m.laboratory.is_active]
+    lab_id = next((m.laboratory_id for m in active_mems if m.laboratory_id == login_session.active_laboratory_id), None)
     if lab_id:
         claims["laboratory_id"] = str(lab_id)
 
@@ -336,8 +351,6 @@ async def refresh_user_tokens(
         expires_delta=timedelta(minutes=15)
     )
 
-    await session.commit()
-
     await record_audit_event(
         session,
         event_type="TOKEN_ROTATED",
@@ -346,6 +359,7 @@ async def refresh_user_tokens(
         user_agent=user_agent,
         details={"token_family": str(token_record.token_family)}
     )
+    await session.commit()
 
     return TokenResponse(
         access_token=new_access_token,
@@ -370,6 +384,11 @@ async def revoke_user_session(
             .where(UserSession.id == session_id, UserSession.user_id == user_id)
             .values(is_revoked=True)
         )
+        await session.execute(
+            update(RefreshToken)
+            .where(RefreshToken.token_family == session_id, RefreshToken.user_id == user_id)
+            .values(is_revoked=True)
+        )
     else:
         # Revoke all sessions and active refresh tokens for this user
         await session.execute(
@@ -383,8 +402,6 @@ async def revoke_user_session(
             .values(is_revoked=True)
         )
 
-    await session.commit()
-
     await record_audit_event(
         session,
         event_type="LOGOUT",
@@ -393,3 +410,4 @@ async def revoke_user_session(
         user_agent=user_agent,
         details={"session_id": str(session_id) if session_id else "all"}
     )
+    await session.commit()

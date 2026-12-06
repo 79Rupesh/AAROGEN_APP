@@ -26,15 +26,19 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Set database URL dynamically from app settings or dedicated migration URL
-migration_url = os.environ.get("MIGRATION_DATABASE_URL")
-if not migration_url and "5433" in settings.DATABASE_URL:
-    migration_url = "postgresql+psycopg://postgres@127.0.0.1:5433/medconnect_db"
+# Load the dedicated migration URL through Pydantic settings.
+# Never fall back to an administrative or hardcoded database account.
+migration_url = settings.MIGRATION_DATABASE_URL
 
-if migration_url:
-    config.set_main_option("sqlalchemy.url", migration_url)
-else:
-    config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+if not migration_url:
+    raise RuntimeError(
+        "MIGRATION_DATABASE_URL is missing. "
+    )
+
+config.set_main_option(
+    "sqlalchemy.url",
+    migration_url.replace("%", "%%")
+)
 
 target_metadata = Base.metadata
 

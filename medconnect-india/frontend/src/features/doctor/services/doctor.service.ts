@@ -82,21 +82,21 @@ export const doctorService = {
 
   async getLaboratories(): Promise<DoctorLabOption[]> {
     const res = await apiFetch(endpoints.doctors.laboratories);
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error(await parseError(res, "Unable to load doctor workspace data."));
     const data = await res.json();
     return Array.isArray(data) ? data : [];
   },
 
   async getLabCatalog(laboratoryId: string): Promise<LabCatalogTestItem[]> {
     const res = await apiFetch(endpoints.laboratories.catalog(laboratoryId));
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error(await parseError(res, "Unable to load doctor workspace data."));
     const data = await res.json();
     return Array.isArray(data) ? data : [];
   },
 
   async getConsentRequests(): Promise<DoctorConsentRequestItem[]> {
     const res = await apiFetch(endpoints.doctors.consentRequests);
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error(await parseError(res, "Unable to load doctor workspace data."));
     const data = await res.json();
     return Array.isArray(data) ? data : [];
   },
@@ -105,6 +105,7 @@ export const doctorService = {
     permanent_patient_id: string;
     disclosing_laboratory_id: string;
     scope: "FULL_HISTORY" | "SINGLE_ORDER";
+    order_id?: string;
     purpose: string;
     duration_hours: number;
   }): Promise<Record<string, unknown>> {
@@ -120,14 +121,14 @@ export const doctorService = {
 
   async getAuthorizedPatients(): Promise<DoctorAuthorizedPatientItem[]> {
     const res = await apiFetch(endpoints.doctors.patients);
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error(await parseError(res, "Unable to load doctor workspace data."));
     const data = await res.json();
     return Array.isArray(data) ? data : [];
   },
 
   async getSharedReports(): Promise<DoctorSharedReportItem[]> {
     const res = await apiFetch(endpoints.doctors.reports);
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error(await parseError(res, "Unable to load doctor workspace data."));
     const data = await res.json();
     return Array.isArray(data) ? data : [];
   },
@@ -141,7 +142,7 @@ export const doctorService = {
 
   async getNotifications(): Promise<DoctorNotificationItem[]> {
     const res = await apiFetch(endpoints.doctors.notifications);
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error(await parseError(res, "Unable to load doctor workspace data."));
     const data = await res.json();
     return Array.isArray(data) ? data : [];
   },

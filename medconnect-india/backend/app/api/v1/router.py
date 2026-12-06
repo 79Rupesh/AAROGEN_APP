@@ -1,7 +1,11 @@
 from fastapi import APIRouter
+from app.api.v1 import clinical_entries, billing
 from app.api.v1 import health, auth, laboratories, resources, patients, diagnostics, inventory, consent, qc, doctors
 
 api_router = APIRouter()
+
+api_router.include_router(billing.router, tags=["Laboratory billing"])
+api_router.include_router(clinical_entries.router, tags=["Clinical care"])
 
 # Mount health & monitoring probe
 api_router.include_router(health.router, tags=["Health & Diagnostics"])

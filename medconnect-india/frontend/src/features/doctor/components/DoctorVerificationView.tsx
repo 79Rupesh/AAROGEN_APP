@@ -44,7 +44,7 @@ export function DoctorVerificationView() {
             <div>
               <h2 className="text-sm font-bold text-[#123D50]">Current Verification State</h2>
               <p className="text-xs text-[#647782]">
-                Doctors cannot self-verify. Verification is strictly authoritative from backend NMC/HPR checks.
+                Doctors cannot self-verify. An independent administrator reviews your registration against NMC or HPR records.
               </p>
             </div>
           </div>

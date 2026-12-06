@@ -4,7 +4,8 @@ from httpx import AsyncClient
 from app.core.database import AsyncSessionLocal
 from app.models.user import User
 from app.models.laboratory import Laboratory, LaboratoryMembership, LaboratoryRole
-from app.core.security import hash_password, create_access_token
+from session_helpers import issue_test_token
+from app.core.security import hash_password
 
 
 @pytest.mark.asyncio
@@ -54,7 +55,7 @@ async def test_rbac_member_management_permissions(client: AsyncClient):
         candidate_email = candidate_user.email
 
     # 1. Tech attempts to add a new member (Should be forbidden: requires MANAGE_MEMBERS)
-    tech_token = create_access_token(subject=tech_id, claims={"laboratory_id": lab_id})
+    tech_token = await issue_test_token(subject=tech_id, claims={"laboratory_id": lab_id})
     tech_headers = {"Authorization": f"Bearer {tech_token}"}
     tech_res = await client.post(
         f"/api/v1/laboratories/{lab_id}/members",
@@ -65,7 +66,7 @@ async def test_rbac_member_management_permissions(client: AsyncClient):
     assert "Insufficient permissions" in tech_res.json()["detail"]
 
     # 2. Lab Admin adds the new member (Should succeed)
-    admin_token = create_access_token(subject=admin_id, claims={"laboratory_id": lab_id})
+    admin_token = await issue_test_token(subject=admin_id, claims={"laboratory_id": lab_id})
     admin_headers = {"Authorization": f"Bearer {admin_token}"}
     admin_res = await client.post(
         f"/api/v1/laboratories/{lab_id}/members",

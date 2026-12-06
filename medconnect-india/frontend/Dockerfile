@@ -11,9 +11,9 @@ RUN npm ci
 FROM node:20-alpine AS builder
 WORKDIR /app
 
-# Public Next.js environment variables are substituted while building.
-ARG NEXT_PUBLIC_API_URL=/api/v1
-ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+# Next.js resolves server-side rewrites at build time.
+ARG API_INTERNAL_URL=http://backend:8000
+ENV API_INTERNAL_URL=$API_INTERNAL_URL
 
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
@@ -45,8 +45,7 @@ RUN mkdir .next && chown nextjs:nodejs .next
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
-# Check if public directory exists before copying, or create it empty
-RUN if [ -d "/app/public" ]; then cp -r /app/public ./public; else mkdir -p ./public; fi
+COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 
 USER nextjs
 

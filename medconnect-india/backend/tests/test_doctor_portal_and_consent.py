@@ -9,7 +9,8 @@ from sqlalchemy import select
 
 from app.core import crypto
 from app.core.database import AsyncSessionLocal, set_tenant_context
-from app.core.security import hash_password, create_access_token
+from session_helpers import issue_test_token
+from app.core.security import hash_password
 from app.models.audit import AuditEvent
 from app.models.consent import ConsentGrant, ConsentScope, ConsentStatus
 from app.models.diagnostic import DiagnosticReport, OrderStatus, ReportStatus, TestOrder
@@ -113,8 +114,8 @@ async def test_doctor_portal_and_patient_consent_full_lifecycle(client: AsyncCli
         session.add(rep_b)
         await session.commit()
 
-        doc_h = {"Authorization": f"Bearer {create_access_token(subject=str(doc.id))}"}
-        out_h = {"Authorization": f"Bearer {create_access_token(subject=str(outsider.id))}"}
+        doc_h = {"Authorization": f"Bearer {await issue_test_token(subject=str(doc.id))}"}
+        out_h = {"Authorization": f"Bearer {await issue_test_token(subject=str(outsider.id))}"}
         lab_a_id, ord_1_id = str(lab_a.id), str(ord_1.id)
 
     # 3. Doctor enrolls profile -> MUST remain is_doctor_verified=False!

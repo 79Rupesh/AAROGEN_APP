@@ -3,7 +3,8 @@
 import React, { useState } from "react";
 import { useDoctorPortalData } from "../hooks/useDoctorPortalData";
 import { DoctorPortalHeader } from "./DoctorPortalHeader";
-import { EmptyState, UnavailableBanner } from "@/components/ui";
+import { ClinicalHistory } from "@/features/patient/components/ClinicalHistory";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { FileCheck } from "lucide-react";
 
 export function DoctorDiagnosisView() {
@@ -14,11 +15,24 @@ export function DoctorDiagnosisView() {
   const [notes, setNotes] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
 
-  function handleValidate(e: React.FormEvent) {
+  const [saving, setSaving] = useState(false);
+  const [revision, setRevision] = useState(0);
+
+  async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    setNotice(
-      "Diagnosis entry validated locally. Persistence requires the backend diagnosis endpoint (POST /api/v1/doctors/diagnoses)."
-    );
+    setSaving(true);
+    setNotice(null);
+    try {
+      const res = await apiFetch("/doctors/clinical-entries", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ consent_id: patientId, details: { kind: "Diagnosis", diagnosis: diagnosisName, code: diagnosisCode, notes } }),
+      });
+      if (!res.ok) throw new Error(await getApiErrorMessage(res));
+      setNotice("Record saved to the patient’s medical history.");
+      setDiagnosisName(""); setDiagnosisCode(""); setNotes("");
+      setRevision(v => v + 1);
+    } catch (err) { setNotice(err instanceof Error ? err.message : "Unable to save clinical record."); }
+    finally { setSaving(false); }
   }
 
   return (
@@ -29,14 +43,10 @@ export function DoctorDiagnosisView() {
         currentPage="Diagnosis"
       />
 
-      <UnavailableBanner
-        title="Diagnosis Backend API Not Yet Connected"
-        detail="Diagnoses must always be authored explicitly by a verified doctor and are never auto-generated from lab test values. Backend diagnosis storage endpoints are pending."
-        requirement="GET /api/v1/doctors/diagnoses & POST /api/v1/doctors/diagnoses"
-      />
+      <p className="rounded-xl bg-teal-50 p-3 text-sm text-teal-900">Recording care requires verified doctor registration and active patient permission.</p>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <form onSubmit={handleValidate} className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+        <form onSubmit={handleSave} className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
           <div className="flex items-center gap-2 text-[#123D50] font-bold text-sm">
             <FileCheck className="w-4 h-4 text-[#087E8B]" />
             Record Diagnosis (Author: {overview?.full_name || "Doctor"})
@@ -49,8 +59,8 @@ export function DoctorDiagnosisView() {
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-[#172B36] bg-white"
             >
               <option value="">Select authorized patient...</option>
-              {patients.map((p) => (
-                <option key={p.consent_id} value={p.global_patient_id}>
+              {patients.filter(p => p.clinical_access).map((p) => (
+                <option key={p.consent_id} value={p.consent_id}>
                   {p.full_name} ({p.permanent_patient_id})
                 </option>
               ))}
@@ -91,19 +101,16 @@ export function DoctorDiagnosisView() {
           </div>
           {notice && <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">{notice}</div>}
           <button
-            type="submit"
+            type="submit" disabled={saving || !overview?.is_doctor_verified || !patientId}
             className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-[#123D50] text-xs font-semibold"
           >
-            Validate Diagnosis Entry
+            Save diagnosis
           </button>
         </form>
 
         <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
           <h2 className="text-sm font-bold text-[#123D50]">Diagnosis History</h2>
-          <EmptyState
-            title="No Recorded Diagnoses"
-            description="Recorded diagnoses with authorship and timestamps will appear here once backend storage is connected."
-          />
+          <ClinicalHistory doctor kind="Diagnosis" revision={revision} />
         </section>
       </div>
     </div>

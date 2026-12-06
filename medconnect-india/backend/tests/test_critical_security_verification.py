@@ -12,7 +12,8 @@ from sqlalchemy import select, text
 from app.core import crypto
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
-from app.core.security import hash_password, create_access_token
+from session_helpers import issue_test_token
+from app.core.security import hash_password
 from app.models.laboratory import Laboratory, LaboratoryMembership, LaboratoryRole
 from app.models.patient import GlobalPatient, LabPatientRecord
 from app.models.user import User
@@ -110,7 +111,8 @@ async def test_consent_creation_approval_and_break_glass_strictness(client: Asyn
         await session.flush()
 
         lab_admin = User(email=f"admin_{uid}@a.in", password_hash=hash_password("Pass123!"), full_name="Admin A", is_active=True)
-        pathologist = User(email=f"path_{uid}@a.in", password_hash=hash_password("Pass123!"), full_name="Path A", is_active=True)
+        pathologist = User(email=f"path_{uid}@a.in", password_hash=hash_password("Pass123!"), full_name="Path A", is_active=True, is_doctor=True,
+                           is_doctor_verified=True, doctor_nmc_number="NMC-2026-991")
         patient_user = User(email=f"pat_{uid}@p.in", password_hash=hash_password("Pass123!"), full_name="Consent Patient", global_patient_id=gp.id, is_phone_verified=True, is_active=True)
         outsider = User(email=f"out_{uid}@x.in", password_hash=hash_password("Pass123!"), full_name="Outsider", is_active=True)
         session.add_all([lab_admin, pathologist, patient_user, outsider])
@@ -124,10 +126,10 @@ async def test_consent_creation_approval_and_break_glass_strictness(client: Asyn
         await session.commit()
 
         lab_a_id, lab_b_id, gp_id = str(lab_a.id), str(lab_b.id), str(gp.id)
-        admin_h = {"Authorization": f"Bearer {create_access_token(subject=str(lab_admin.id), claims={'laboratory_id': lab_a_id})}"}
-        path_h = {"Authorization": f"Bearer {create_access_token(subject=str(pathologist.id), claims={'laboratory_id': lab_a_id})}"}
-        pat_h = {"Authorization": f"Bearer {create_access_token(subject=str(patient_user.id))}"}
-        out_h = {"Authorization": f"Bearer {create_access_token(subject=str(outsider.id))}"}
+        admin_h = {"Authorization": f"Bearer {await issue_test_token(subject=str(lab_admin.id), claims={'laboratory_id': lab_a_id})}"}
+        path_h = {"Authorization": f"Bearer {await issue_test_token(subject=str(pathologist.id), claims={'laboratory_id': lab_a_id})}"}
+        pat_h = {"Authorization": f"Bearer {await issue_test_token(subject=str(patient_user.id))}"}
+        out_h = {"Authorization": f"Bearer {await issue_test_token(subject=str(outsider.id))}"}
 
     # 1. Outsider cannot create consent
     r1 = await client.post("/api/v1/consent", headers=out_h, json={"global_patient_id": gp_id, "requesting_tenant_id": lab_b_id, "scope": "FULL_HISTORY", "duration_hours": 24})
@@ -164,6 +166,11 @@ async def test_consent_creation_approval_and_break_glass_strictness(client: Asyn
     orig_bg = settings.ENABLE_VERIFIED_NMC_BREAK_GLASS
     try:
         settings.ENABLE_VERIFIED_NMC_BREAK_GLASS = True
+        mismatch = await client.post("/api/v1/consent/break-glass", headers=path_h, json={
+            "global_patient_id": gp_id, "nmc_registration_number": "NMC-OTHER",
+            "emergency_justification": "Patient unconscious in ICU", "duration_hours": 2,
+        })
+        assert mismatch.status_code == 403
         bg_ok = await client.post("/api/v1/consent/break-glass", headers=path_h, json={
             "global_patient_id": gp_id, "nmc_registration_number": "NMC-2026-991", "emergency_justification": "Patient unconscious in ICU", "duration_hours": 2
         })
@@ -229,7 +236,7 @@ async def test_lab_patient_dek_wrapped_and_recoverable(client: AsyncClient):
         await session.commit()
         lab_id, user_id = str(lab.id), str(user.id)
 
-    headers = {"Authorization": f"Bearer {create_access_token(subject=user_id, claims={'laboratory_id': lab_id})}"}
+    headers = {"Authorization": f"Bearer {await issue_test_token(subject=user_id, claims={'laboratory_id': lab_id})}"}
     res = await client.post(
         f"/api/v1/patients/{lab_id}/patients",
         headers=headers,

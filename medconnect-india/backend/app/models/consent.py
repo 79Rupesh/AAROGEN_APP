@@ -66,6 +66,7 @@ class ConsentGrant(Base, TimestampMixin):
         ForeignKey("test_orders.id", ondelete="SET NULL"),
         nullable=True
     )
+    clinical_access: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     purpose: Mapped[Optional[str]] = mapped_column(
         String(255),
         nullable=True

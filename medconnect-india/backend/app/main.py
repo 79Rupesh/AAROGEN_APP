@@ -2,6 +2,9 @@ import sys
 import asyncio
 
 if sys.platform == "win32":
+    # Psycopg's async connection implementation requires a selector loop on
+    # Windows. Keep this compatibility guard until the driver supports the
+    # default ProactorEventLoop used by the supported Python runtime.
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 from contextlib import asynccontextmanager
@@ -47,6 +50,9 @@ class SafeLoggingMiddleware:
                 process_time = (time.perf_counter() - start_time) * 1000
                 headers.append((b"x-request-id", request_id.encode("latin-1")))
                 headers.append((b"x-response-time-ms", f"{process_time:.2f}".encode("latin-1")))
+                if scope["path"].startswith(settings.API_V1_PREFIX + "/"):
+                    headers = [(k, v) for k, v in headers if k.lower() != b"cache-control"]
+                    headers.append((b"cache-control", b"no-store"))
                 message["headers"] = headers
             await send(message)
 
@@ -76,7 +82,8 @@ def create_application() -> FastAPI:
         allow_origins=settings.CORS_ORIGINS,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["*"],
+        allow_headers=["Content-Type", "X-CSRF-Token", "Accept", "Authorization"],
+        max_age=600,
     )
 
     # Attach pure ASGI middleware

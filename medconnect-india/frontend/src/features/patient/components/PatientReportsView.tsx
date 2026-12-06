@@ -18,7 +18,7 @@ import { Download, Eye, FileText, FlaskConical, Search, ShieldAlert, ShieldCheck
 import type { DecryptedViewerState, PatientReportItem } from "../types/patient.types";
 
 export function PatientReportsView() {
-  const { reports, isLoading, error, refresh } = usePatientPortalData();
+  const { user, reports, isLoading, error, refresh } = usePatientPortalData();
   const [search, setSearch] = useState("");
   const [labFilter, setLabFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -106,6 +106,7 @@ export function PatientReportsView() {
         URL.revokeObjectURL(viewer.blobUrl);
       }
 
+      if (!isSigValid || !computedSha) throw new Error("Report signature could not be verified.");
       setViewer({
         reportId: report.report_id,
         reportNumber: bundle.report_number,
@@ -146,7 +147,7 @@ export function PatientReportsView() {
         title="Medical Reports"
         subtitle="Zero-knowledge encrypted laboratory reports decrypted and verified inside your browser."
         currentPage="Medical Reports"
-        actions={
+        actions={user?.demo_reports_enabled &&
           <button
             type="button"
             onClick={handleGenerateDemo}

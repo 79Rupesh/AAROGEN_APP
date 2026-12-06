@@ -3,6 +3,7 @@
 @tailwind utilities;
 
 :root {
+  --font-inter: Inter;
   --aarogen-blue: #0756B8;
   --aarogen-cyan: #12B8DC;
   --aarogen-green: #45B936;

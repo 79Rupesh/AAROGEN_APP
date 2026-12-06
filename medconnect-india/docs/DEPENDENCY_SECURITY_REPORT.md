@@ -1,5 +1,11 @@
 # Dependency security report
 
+## 6 December 2026 verification
+
+The installed Next.js dependency now resolves PostCSS 8.5.33 via the project override and updated lockfile. After deduplication, `npm audit --omit=dev --json` returned zero reported vulnerabilities. The scope is the frontend production dependency graph.
+
+## Historical scan
+
 **Scan date:** 2026-11-28  
 **Frontend command:** `npm audit --omit=dev --json`  
 **Scope:** production npm dependency graph only.

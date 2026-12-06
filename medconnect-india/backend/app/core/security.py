@@ -112,6 +112,9 @@ def extract_client_ip(request: Any) -> str:
         forwarded = request.headers.get("x-forwarded-for")
         if forwarded:
             ips = [ip.strip() for ip in forwarded.split(",") if ip.strip()]
+            for address in reversed(ips):
+                if address not in trusted_proxies:
+                    return address
             if ips:
                 return ips[0]
         real_ip = request.headers.get("x-real-ip")

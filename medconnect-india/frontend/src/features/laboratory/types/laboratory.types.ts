@@ -18,8 +18,8 @@ export interface LabCatalogRow {
 export interface LabReagentRow {
   id: string;
   name: string;
-  lot_number: string;
-  quantity_remaining: number;
+  lots: { lot_number: string }[];
+  current_stock: number;
   unit: string;
 }
 
@@ -31,17 +31,18 @@ export interface LabResourceRow {
 }
 
 export interface LabQcLotRow {
+  is_active: boolean;
   id: string;
-  analyte_code: string;
+  parameter_code: string;
   lot_number: string;
-  mean_value: number;
-  sd_value: number;
+  target_mean: number;
+  target_sd: number;
 }
 
 export interface LabMemberRow {
   user_id: string;
-  email: string;
-  full_name: string;
+  user_email: string;
+  user_full_name: string;
   role: string;
   is_active: boolean;
 }

@@ -44,6 +44,8 @@ export interface DoctorConsentRequestItem {
 }
 
 export interface DoctorAuthorizedPatientItem {
+  clinical_access: boolean;
+  laboratory_id: string;
   global_patient_id: string;
   permanent_patient_id: string;
   full_name: string;

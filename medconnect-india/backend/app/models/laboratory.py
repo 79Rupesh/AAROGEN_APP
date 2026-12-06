@@ -12,6 +12,7 @@ class LaboratoryRole(str, enum.Enum):
     """Hierarchical roles within a specific laboratory tenant."""
     LAB_ADMIN = "LAB_ADMIN"
     PATHOLOGIST = "PATHOLOGIST"
+    PHLEBOTOMIST = "PHLEBOTOMIST"
     TECHNICIAN = "TECHNICIAN"
     RECEPTIONIST = "RECEPTIONIST"
 

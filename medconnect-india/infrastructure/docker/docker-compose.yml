@@ -10,13 +10,12 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-medconnect_db}
       POSTGRES_USER: ${POSTGRES_USER:-medconnect_admin}
-      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
-      POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD}
-      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set POSTGRES_ADMIN_PASSWORD}
+      POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?Set POSTGRES_MIGRATOR_PASSWORD}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD}
     volumes:
       - pgdata_prod:/var/lib/postgresql/data
       - ./postgres/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
-      - ./postgres/01-init-roles.sql:/docker-entrypoint-initdb.d/01-init-roles.sql:ro
     networks:
       - internal_db_net
     # Security: Database is NOT exposed publicly on host ports
@@ -38,16 +37,21 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: "postgresql+psycopg://medconnect_app_user:${POSTGRES_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-medconnect_db}"
-      MIGRATION_DATABASE_URL: "postgresql+psycopg://medconnect_migrator:${POSTGRES_MIGRATOR_PASSWORD}@postgres:5432/${POSTGRES_DB:-medconnect_db}"
-      SECRET_KEY: ${SECRET_KEY}
-      OTP_PEPPER: ${OTP_PEPPER}
-      SMS_PROVIDER: ${SMS_PROVIDER}
+      DATABASE_URL: "postgresql+psycopg://medconnect_app_user:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-medconnect_db}"
+      MIGRATION_DATABASE_URL: "postgresql+psycopg://medconnect_migrator:${POSTGRES_MIGRATOR_PASSWORD:?Set POSTGRES_MIGRATOR_PASSWORD}@postgres:5432/${POSTGRES_DB:-medconnect_db}"
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      OTP_PEPPER: ${OTP_PEPPER:?Set OTP_PEPPER}
+      SMS_PROVIDER: ${SMS_PROVIDER:?Set SMS_PROVIDER}
       TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
       TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
       TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
       ENVIRONMENT: ${ENVIRONMENT:-production}
-      CORS_ORIGINS: ${CORS_ORIGINS:-'["https://localhost", "https://127.0.0.1", "https://medconnect.local"]'}
+      CORS_ORIGINS: '${CORS_ORIGINS:-["https://localhost","https://127.0.0.1"]}'
       DB_POOL_SIZE: ${DB_POOL_SIZE:-20}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
       DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
@@ -68,7 +72,7 @@ services:
       context: ../../frontend
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api/v1}
+        API_INTERNAL_URL: http://backend:8000
     container_name: medconnect_frontend
     restart: unless-stopped
     depends_on:
@@ -76,7 +80,6 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: production
-      NEXT_PUBLIC_API_URL: "/api/v1"
     networks:
       - public_net
     # Security: Frontend runs unprivileged and is accessible only through Nginx

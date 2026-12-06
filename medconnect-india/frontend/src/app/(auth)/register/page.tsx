@@ -3,7 +3,9 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { getDefaultRouteForUser } from "@/lib/navigation";
 import { useAuth } from "@/lib/auth-context";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { DigitalPatientCard } from "@/components/DigitalPatientCard";
 import { Check, CreditCard, Phone, ShieldCheck, User } from "lucide-react";
 
@@ -36,7 +38,6 @@ export default function RegisterPage() {
 
   const { register } = useAuth();
   const router = useRouter();
-  const apiBaseUrl = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
   useEffect(() => {
     let timer: NodeJS.Timeout;
@@ -55,7 +56,7 @@ export default function RegisterPage() {
     setError(null);
     setIsRequestingOtp(true);
     try {
-      const res = await fetch(`${apiBaseUrl}/patients/otp/request`, {
+      const res = await apiFetch("/patients/otp/request", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -63,9 +64,8 @@ export default function RegisterPage() {
           purpose: "REGISTRATION",
         }),
       });
-      const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.detail || "Failed to dispatch verification code.");
+        throw new Error(await getApiErrorMessage(res, "OTP verification could not be started."));
       }
       setOtpSent(true);
       setCooldown(60);
@@ -88,7 +88,7 @@ export default function RegisterPage() {
 
     setIsSubmitting(true);
     try {
-      const res = await fetch(`${apiBaseUrl}/patients/register`, {
+      const res = await apiFetch("/patients/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -99,10 +99,10 @@ export default function RegisterPage() {
           password: password ? password : undefined,
         }),
       });
-      const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.detail || "Patient registration failed.");
+        throw new Error(await getApiErrorMessage(res, "Registration could not be completed."));
       }
+      const data = await res.json();
       setRegisteredCard(data);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Registration failed. Please check your OTP and try again.");
@@ -123,11 +123,9 @@ export default function RegisterPage() {
 
     setIsSubmitting(true);
     try {
-      const result = await register(email, password, fullName, phone);
+      const result = await register(email, password, fullName, activeTab === "PATIENT" ? undefined : phone, activeTab);
       if (result.success) {
-        if (activeTab === "DOCTOR") router.push("/dashboard/doctor");
-        else if (activeTab === "PATIENT") router.push("/patient");
-        else router.push("/dashboard/lab-admin");
+        router.replace(getDefaultRouteForUser(result.user ?? null));
       } else {
         setError(result.error || "Registration failed.");
       }
@@ -270,7 +268,7 @@ export default function RegisterPage() {
           </div>
 
           {patientRegMode === "EMAIL" ? (
-            <form onSubmit={handleStaffSubmit} className="space-y-4" noValidate>
+            <form onSubmit={handleStaffSubmit} className="space-y-4">
               <div className="p-3 rounded-xl bg-[#DDF4EA]/70 border border-[#087E8B]/20 text-xs text-[#123D50]">
                 Create your Patient account instantly with email &amp; password (recommended in local mode without a live SMS gateway). Your Permanent Health ID is issued automatically in the Patient Portal.
               </div>
@@ -292,9 +290,9 @@ export default function RegisterPage() {
             </form>
           ) : (
         /* PATIENT REGISTRATION FORM WITH OTP */
-        <form onSubmit={handlePatientSubmit} className="space-y-4" noValidate>
+        <form onSubmit={handlePatientSubmit} className="space-y-4">
           <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-            <strong>SMS Notice:</strong> Real mobile OTP delivery requires configured Twilio/Gupshup credentials. In local development (mock SMS mode), use <strong>Email &amp; Password</strong> above.
+            <strong>SMS Notice:</strong> Real mobile OTP delivery requires configured Twilio credentials. In local development (mock SMS mode), use <strong>Email &amp; Password</strong> above.
           </div>
           <div>
             <label htmlFor="p_fullName" className="block text-xs font-semibold text-slate-700 mb-1 uppercase tracking-wider">
@@ -374,7 +372,8 @@ export default function RegisterPage() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-                  placeholder="Email (Optional)"
+                  required={Boolean(password)}
+                  placeholder="Email for portal access"
                 />
               </div>
               <div>
@@ -383,7 +382,10 @@ export default function RegisterPage() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-                  placeholder="Password (Optional)"
+                  minLength={8}
+                  maxLength={128}
+                  required={Boolean(email)}
+                  placeholder="Password (8 characters or more)"
                 />
               </div>
             </div>
@@ -408,7 +410,11 @@ export default function RegisterPage() {
         </div>
       ) : (
         /* STAFF REGISTRATION FORM */
-        <form onSubmit={handleStaffSubmit} className="space-y-4" noValidate>
+        <form onSubmit={handleStaffSubmit} className="space-y-4">
+          <p className="rounded-xl bg-teal-50 p-3 text-sm text-teal-900">
+            {activeTab === "DOCTOR" ? "Complete your practice profile after registration. Report access requires patient consent."
+              : "Register with your work email. Your laboratory administrator will assign your workspace and role."}
+          </p>
           <div>
             <label htmlFor="fullName" className="block text-xs font-semibold text-slate-700 mb-1 uppercase tracking-wider">
               Full Professional Name
@@ -459,6 +465,9 @@ export default function RegisterPage() {
             </label>
             <input
               id="password"
+              minLength={8}
+              maxLength={128}
+              autoComplete="new-password"
               type="password"
               required
               value={password}
@@ -479,7 +488,7 @@ export default function RegisterPage() {
                 <span>Creating Account...</span>
               </>
             ) : (
-              <span>Create Laboratory Staff Account</span>
+              <span>{activeTab === "DOCTOR" ? "Create Doctor Account" : "Create Laboratory Staff Account"}</span>
             )}
           </button>
         </form>

@@ -324,6 +324,7 @@ class OTPService:
                 )
             )
             .order_by(OTPVerification.created_at.desc())
+            .limit(1).with_for_update()
         )
         res = await session.execute(stmt)
         record = res.scalars().first()

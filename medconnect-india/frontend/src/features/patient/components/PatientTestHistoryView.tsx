@@ -1,11 +1,21 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import Link from "next/link";
 import { usePatientPortalData } from "../hooks/usePatientPortalData";
 import { PatientPortalHeader } from "./PatientPortalHeader";
-import { EmptyState, ErrorState, LoadingSkeleton, StatusBadge, UnavailableBanner } from "@/components/ui";
+import { EmptyState, ErrorState, LoadingSkeleton, StatusBadge } from "@/components/ui";
 import { Search } from "lucide-react";
+
+interface TrackedSample {
+  id: string;
+  order_number: string;
+  specimen_type: string;
+  order_status: string;
+  sample_status: string;
+  laboratory_name: string;
+}
 
 export function PatientTestHistoryView() {
   const { reports, isLoading, error, refresh } = usePatientPortalData();
@@ -13,6 +23,26 @@ export function PatientTestHistoryView() {
   const [labFilter, setLabFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [dateFilter, setDateFilter] = useState("");
+
+  const [samples, setSamples] = useState<TrackedSample[]>([]);
+  const [sampleError, setSampleError] = useState("");
+  const [trackingBusy, setTrackingBusy] = useState(true);
+
+  const loadSamples = useCallback(async () => {
+    setSampleError("");
+    setTrackingBusy(true);
+    try {
+      const response = await apiFetch("/patients/me/test-orders");
+      if (!response.ok) throw new Error(await getApiErrorMessage(response));
+      setSamples(await response.json());
+    } catch (cause) {
+      setSampleError(cause instanceof Error ? cause.message : "Unable to load sample tracking.");
+    } finally {
+      setTrackingBusy(false);
+    }
+  }, []);
+
+  useEffect(() => { void loadSamples(); }, [loadSamples]);
 
   const laboratories = useMemo(
     () => Array.from(new Set(reports.map((r) => r.laboratory_name))).sort(),
@@ -47,11 +77,16 @@ export function PatientTestHistoryView() {
         currentPage="Test History"
       />
 
-      <UnavailableBanner
-        title="Live In-Progress Sample Tracking Pending Backend API"
-        detail="Completed and published diagnostic test orders are shown below from your verified reports feed. Live pre-publication sample collection/processing stages require an additional patient orders endpoint."
-        requirement="GET /api/v1/patients/me/test-orders"
-      />
+      <section className="rounded-2xl border bg-white p-5 text-sm">
+        <div className="flex items-center justify-between"><h2 className="font-bold">Sample tracking</h2>
+          <button type="button" className="text-[#087E8B] underline" disabled={trackingBusy} onClick={loadSamples}>Refresh</button></div>
+        {sampleError ? <p role="alert" className="mt-3 text-rose-700">{sampleError}</p> : trackingBusy ? <p role="status">Loading samples…</p> :
+          samples.length === 0 ? <p className="mt-3 text-slate-600">Your lab samples will appear here after an order is placed.</p> :
+          <ul className="divide-y">{samples.map(sample => <li key={sample.id} className="py-3 flex flex-wrap justify-between gap-2">
+            <div><strong>{sample.specimen_type}</strong><p className="text-xs text-slate-600">{sample.laboratory_name} · {sample.order_number}</p></div>
+            <div className="text-xs">Sample {sample.sample_status.toLowerCase().replaceAll("_", " ")}<br />Order {sample.order_status.toLowerCase()}</div>
+          </li>)}</ul>}
+      </section>
 
       <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="relative">

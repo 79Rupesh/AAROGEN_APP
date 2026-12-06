@@ -1,17 +1,22 @@
 import secrets
 import uuid
 from typing import Optional
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
+from fastapi import BackgroundTasks, APIRouter, Body, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.api.deps import get_current_user
 from app.models.user import User
+from app.models.auth import UserSession
+from app.models.audit import AuditEvent
+from app.models.patient import GlobalPatient
+from app.models.consent import DoctorEncryptionKey
 from app.schemas.auth import (
     RegisterRequest,
     LoginRequest,
     TokenResponse,
+    CookieSessionResponse,
     RefreshTokenRequest,
     UserResponse,
     UserMembershipSummary,
@@ -24,6 +29,7 @@ from app.services.auth_service import (
     refresh_user_tokens,
     revoke_user_session,
 )
+from app.services.reset_mail import send_reset_code
 from app.services.audit import record_audit_event
 from app.core.config import settings
 from app.core.security import generate_secure_token, hash_token, hash_password, extract_client_ip
@@ -60,6 +66,7 @@ async def register(
         phone_number=user.phone_number,
         is_active=user.is_active,
         is_platform_admin=user.is_platform_admin,
+        account_type=user.account_type,
         created_at=user.created_at,
         memberships=[]
     )
@@ -67,7 +74,7 @@ async def register(
 
 @router.post(
     "/login",
-    response_model=TokenResponse,
+    response_model=TokenResponse | CookieSessionResponse,
     status_code=status.HTTP_200_OK,
     summary="Authenticate and receive access and refresh tokens"
 )
@@ -76,7 +83,7 @@ async def login(
     request: Request,
     response: Response,
     session: AsyncSession = Depends(get_db)
-) -> TokenResponse:
+) -> TokenResponse | CookieSessionResponse:
     client_ip = extract_client_ip(request)
     user_agent = request.headers.get("user-agent")
 
@@ -90,7 +97,7 @@ async def login(
     )
 
     # Set secure HttpOnly auth cookies + Double-Submit CSRF token cookie
-    is_prod = settings.ENVIRONMENT.lower() == "production"
+    is_prod = settings.ENVIRONMENT in {"production", "staging"}
     csrf_val = generate_secure_token(32)
     response.set_cookie(
         key="access_token",
@@ -117,12 +124,14 @@ async def login(
         samesite="lax",
         max_age=7 * 86400
     )
+    if request.headers.get("sec-fetch-mode") or request.headers.get("origin") or "cookie-session" in request.headers.get("accept", ""):
+        return CookieSessionResponse()
     return token_response
 
 
 @router.post(
     "/refresh",
-    response_model=TokenResponse,
+    response_model=TokenResponse | CookieSessionResponse,
     status_code=status.HTTP_200_OK,
     summary="Rotate refresh token and issue new access token"
 )
@@ -131,7 +140,7 @@ async def refresh_tokens(
     response: Response,
     data: Optional[RefreshTokenRequest] = Body(default=None),
     session: AsyncSession = Depends(get_db)
-) -> TokenResponse:
+) -> TokenResponse | CookieSessionResponse:
     client_ip = extract_client_ip(request)
     user_agent = request.headers.get("user-agent")
 
@@ -154,7 +163,7 @@ async def refresh_tokens(
         user_agent=user_agent
     )
 
-    is_prod = settings.ENVIRONMENT.lower() == "production"
+    is_prod = settings.ENVIRONMENT in {"production", "staging"}
     csrf_val = generate_secure_token(32)
     response.set_cookie(
         key="access_token",
@@ -181,6 +190,8 @@ async def refresh_tokens(
         samesite="lax",
         max_age=7 * 86400
     )
+    if not data or not data.refresh_token or request.headers.get("sec-fetch-mode"):
+        return CookieSessionResponse()
     return token_response
 
 
@@ -201,14 +212,46 @@ async def logout(
     await revoke_user_session(
         session=session,
         user_id=current_user.id,
+        session_id=request.state.session_id,
         ip_address=client_ip,
         user_agent=user_agent
     )
 
-    response.delete_cookie(key="access_token", httponly=True, samesite="lax")
-    response.delete_cookie(key="refresh_token", httponly=True, samesite="lax", path="/api/v1/auth/refresh")
-    response.delete_cookie(key="csrf_token", httponly=False, samesite="lax")
+    is_prod = settings.ENVIRONMENT in {"production", "staging"}
+    response.delete_cookie(key="access_token", httponly=True, secure=is_prod, samesite="lax", path="/")
+    response.delete_cookie(key="refresh_token", httponly=True, secure=is_prod, samesite="lax", path="/api/v1/auth/refresh")
+    response.delete_cookie(key="csrf_token", httponly=False, secure=is_prod, samesite="lax", path="/")
     return {"message": "Successfully logged out"}
+
+
+@router.get("/sessions")
+async def active_sessions(request: Request, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    sessions = await db.scalars(select(UserSession).where(
+        UserSession.user_id == user.id, UserSession.is_revoked.is_(False),
+        UserSession.expires_at > datetime.now(timezone.utc),
+    ).order_by(UserSession.created_at.desc()))
+    return [{"id": item.id, "user_agent": item.user_agent, "created_at": item.created_at,
+             "current": item.id == request.state.session_id} for item in sessions]
+
+
+@router.delete("/sessions/{session_id}", status_code=204)
+async def end_other_session(session_id: uuid.UUID, request: Request, user: User = Depends(get_current_user),
+                            db: AsyncSession = Depends(get_db)):
+    if session_id == request.state.session_id:
+        raise HTTPException(409, "Use Sign out to close this session.")
+    owned = await db.scalar(select(UserSession.id).where(UserSession.id == session_id, UserSession.user_id == user.id))
+    if not owned:
+        raise HTTPException(404, "Session not found.")
+    await revoke_user_session(db, user.id, session_id, extract_client_ip(request), request.headers.get("user-agent"))
+    return Response(status_code=204)
+
+
+@router.get("/login-history")
+async def login_history(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    rows = await db.execute(select(AuditEvent.id, AuditEvent.event_type, AuditEvent.created_at).where(
+        AuditEvent.user_id == user.id, AuditEvent.event_type.in_(["LOGIN_SUCCESS", "LOGIN_FAILED", "LOGIN_LOCKED"]),
+    ).order_by(AuditEvent.created_at.desc()).limit(20))
+    return rows.mappings().all()
 
 
 @router.get(
@@ -218,6 +261,7 @@ async def logout(
     summary="Retrieve current user profile and active laboratory memberships"
 )
 async def get_me(
+    session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> UserResponse:
     memberships_summary = [
@@ -228,7 +272,7 @@ async def get_me(
             role=m.role.value,
             is_active=m.is_active
         )
-        for m in current_user.memberships if m.is_active
+        for m in current_user.memberships if m.is_active and m.laboratory.is_active
     ]
 
     return UserResponse(
@@ -238,6 +282,13 @@ async def get_me(
         phone_number=current_user.phone_number,
         is_active=current_user.is_active,
         is_platform_admin=current_user.is_platform_admin,
+        account_type=current_user.account_type,
+        demo_reports_enabled=settings.ENVIRONMENT in {"development", "testing"},
+        patient_public_key=await session.scalar(select(GlobalPatient.patient_public_key).where(
+            GlobalPatient.id == current_user.global_patient_id)) if current_user.global_patient_id else None,
+        doctor_public_key=await session.scalar(select(DoctorEncryptionKey.public_key_b64).where(
+            DoctorEncryptionKey.user_id == current_user.id, DoctorEncryptionKey.status == "ACTIVE")
+            .order_by(DoctorEncryptionKey.key_version.desc()).limit(1)) if current_user.is_doctor else None,
         is_doctor=current_user.is_doctor,
         is_doctor_verified=current_user.is_doctor_verified,
         global_patient_id=current_user.global_patient_id,
@@ -254,8 +305,11 @@ async def get_me(
 async def request_password_reset(
     data: PasswordResetRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
     session: AsyncSession = Depends(get_db)
 ):
+    if not settings.SMTP_HOST or not settings.SMTP_FROM:
+        raise HTTPException(status_code=503, detail="Password reset email is unavailable. Contact your administrator.")
     clean_email = data.email.lower().strip()
     client_ip = extract_client_ip(request)
     user_agent = request.headers.get("user-agent")
@@ -284,6 +338,7 @@ async def request_password_reset(
             """)
             rate_res = await session.execute(rate_stmt, {"ip": f"pwreset:{client_ip}", "now": now_dt, "cutoff": cutoff_dt})
             row = rate_res.fetchone()
+            await session.commit()
             if row and row[0] > max_reset_req:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -292,7 +347,7 @@ async def request_password_reset(
         except HTTPException:
             raise
         except Exception:
-            if settings.ENVIRONMENT.lower() == "production":
+            if settings.ENVIRONMENT in {"production", "staging"}:
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail="Rate limiter unavailable. Please retry shortly."
@@ -307,26 +362,12 @@ async def request_password_reset(
         reset_token = generate_secure_token(32)
         user.password_reset_token_hash = hash_token(reset_token)
         user.password_reset_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+        await record_audit_event(session, event_type="PASSWORD_RESET_REQUESTED", user_id=user.id,
+                                 ip_address=client_ip, user_agent=user_agent)
         await session.commit()
+        background_tasks.add_task(send_reset_code, user.email, reset_token)
 
-        await record_audit_event(
-            session,
-            event_type="PASSWORD_RESET_REQUESTED",
-            user_id=user.id,
-            ip_address=client_ip,
-            user_agent=user_agent,
-            details={"email": clean_email, "email_delivery": "unconfigured_local_fallback"}
-        )
-
-    # Return generic response to prevent user enumeration
-    resp = {
-        "message": "If an active account exists for this email, password reset instructions have been generated."
-    }
-    # For local/testing environments when no external SMTP is configured, include dev token
-    if reset_token and settings.ENVIRONMENT.lower() in ("development", "testing"):
-        resp["dev_reset_token"] = reset_token
-
-    return resp
+    return {"message": "If an active account exists, we will email a one-time reset code."}
 
 
 @router.post(
@@ -346,7 +387,7 @@ async def confirm_password_reset(
     stmt = select(User).where(
         User.password_reset_token_hash == token_h,
         User.password_reset_expires_at > now
-    )
+    ).with_for_update()
     res = await session.execute(stmt)
     user = res.scalar_one_or_none()
 

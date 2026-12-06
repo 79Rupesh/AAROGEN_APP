@@ -42,7 +42,7 @@ async def list_laboratories(
         return list(res.scalars().all())
 
     # Return only laboratories where user has an active membership
-    active_lab_ids = [m.laboratory_id for m in current_user.memberships if m.is_active]
+    active_lab_ids = [m.laboratory_id for m in current_user.memberships if m.is_active and m.laboratory.is_active]
     if not active_lab_ids:
         return []
 
@@ -81,6 +81,11 @@ async def create_laboratory(
     session.add(lab)
     await session.flush()
 
+    if data.owner_email:
+        owner = await session.scalar(select(User).where(User.email == data.owner_email.lower(), User.is_active.is_(True)))
+        if not owner:
+            raise HTTPException(status_code=422, detail="The laboratory owner must register an account first.")
+        session.add(LaboratoryMembership(laboratory_id=lab.id, user_id=owner.id, role=LaboratoryRole.LAB_ADMIN))
     client_ip = request.client.host if request.client else None
     await record_audit_event(
         session,

@@ -15,3 +15,19 @@ async def client():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
         yield ac
+
+
+@pytest.fixture
+def reset_outbox(monkeypatch):
+    from app.api.v1 import auth
+    sent = []
+    monkeypatch.setattr(auth.settings, "SMTP_HOST", "localhost")
+    monkeypatch.setattr(auth.settings, "SMTP_FROM", "support@example.in")
+    monkeypatch.setattr(auth, "send_reset_code", lambda email, code: sent.append((email, code)))
+    return sent
+
+
+@pytest.fixture(autouse=True)
+def isolate_report_storage(tmp_path, monkeypatch):
+    from app.services import storage
+    monkeypatch.setattr(storage, "STORAGE_ROOT", tmp_path)

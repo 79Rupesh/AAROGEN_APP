@@ -23,8 +23,10 @@ export function LabPatientsView({
   const [lookupPhone, setLookupPhone] = useState("");
   const [lookupResult, setLookupResult] = useState<string | null>(null);
   const [regName, setRegName] = useState("");
+  const [healthId, setHealthId] = useState("");
   const [regPhone, setRegPhone] = useState("");
   const [regBlood, setRegBlood] = useState("");
+  const [dob,setDob] = useState("");
   const [regGender, setRegGender] = useState("FEMALE");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -40,7 +42,7 @@ export function LabPatientsView({
     setBusy(true);
     try {
       const res = await laboratoryService.lookupPatient(lookupPhone.trim());
-      setLookupResult(JSON.stringify(res));
+      setLookupResult(res.ambiguous ? "Multiple records share this number. Ask for the patient’s Health ID." : res.found ? "A patient record matches this number." : "No matching patient record.");
     } catch (err: unknown) {
       setLookupResult(err instanceof Error ? err.message : "Lookup failed.");
     } finally {
@@ -56,7 +58,10 @@ export function LabPatientsView({
     try {
       const res = await laboratoryService.registerPatient(labId, {
         full_name: regName.trim(),
-        phone: regPhone.trim(),
+        phone_number: regPhone.trim(),
+        dob: dob || undefined,
+        birth_year: dob ? Number(dob.slice(0,4)) : undefined,
+        permanent_patient_id: healthId.trim() || undefined,
         blood_group: regBlood.trim() || undefined,
         gender: regGender,
       });
@@ -64,6 +69,7 @@ export function LabPatientsView({
         type: "success",
         text: `Patient registered with MRN ${res.lab_mrn || "assigned"} (linked to permanent Health ID if verified).`,
       });
+      setHealthId("");
       setRegName("");
       setRegPhone("");
       setRegBlood("");
@@ -124,6 +130,8 @@ export function LabPatientsView({
             Register Patient in Laboratory
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <label>Date of birth<input className="block rounded border p-2" type="date" value={dob} onChange={e=>setDob(e.target.value)}/></label>
+            <input aria-label="Permanent Health ID" value={healthId} onChange={e => setHealthId(e.target.value)} placeholder="Permanent Health ID (if available)" className="rounded-xl border px-3 py-2 text-sm" />
             <input
               type="text"
               required

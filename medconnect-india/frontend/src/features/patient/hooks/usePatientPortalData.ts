@@ -11,7 +11,7 @@ import type {
 } from "../types/patient.types";
 
 export function usePatientPortalData() {
-  const { user } = useAuth();
+  const { user, retrySession } = useAuth();
   const [card, setCard] = useState<PatientCardData | null>(null);
   const [reports, setReports] = useState<PatientReportItem[]>([]);
   const [consents, setConsents] = useState<PatientConsentItem[]>([]);
@@ -34,7 +34,10 @@ export function usePatientPortalData() {
         patientService.getConsentHistory(),
       ]);
 
-      if (cardRes.status === "fulfilled") setCard(cardRes.value);
+      if (cardRes.status === "fulfilled") {
+        setCard(cardRes.value);
+        if (!user.global_patient_id) await retrySession();
+      }
       if (reportsRes.status === "fulfilled") setReports(reportsRes.value);
       if (consentsRes.status === "fulfilled") setConsents(consentsRes.value);
       if (historyRes.status === "fulfilled") setHistory(historyRes.value);
@@ -53,7 +56,7 @@ export function usePatientPortalData() {
     } finally {
       setIsLoading(false);
     }
-  }, [user]);
+  }, [user, retrySession]);
 
   useEffect(() => {
     refresh();

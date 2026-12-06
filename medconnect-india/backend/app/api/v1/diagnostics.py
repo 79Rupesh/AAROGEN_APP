@@ -1,7 +1,11 @@
+import json
+import hashlib
+from decimal import Decimal
+from sqlalchemy.exc import IntegrityError
 import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import Query, APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -9,7 +13,7 @@ from sqlalchemy.orm import selectinload
 from app.core.database import get_db
 from app.api.deps import TenantSecurityDependency, Permission, TenantContext, get_current_user
 from app.models.user import User
-from app.models.patient import LabPatientRecord
+from app.models.patient import GlobalPatient, LabPatientRecord
 from app.models.diagnostic import (
     TestCatalog,
     TestOrder,
@@ -40,7 +44,7 @@ from app.schemas.diagnostic import (
     ReportResponse,
 )
 from app.services.audit import record_audit_event
-from app.core.crypto import verify_report_ed25519
+from app.core.crypto import verify_report_ed25519, wrap_tenant_dek
 
 router = APIRouter()
 
@@ -89,6 +93,54 @@ async def list_catalog_tests(
     return list(res.scalars().all())
 
 
+class ProfileCreate(BaseModel):
+    code: str = Field(pattern=r"^[A-Za-z0-9_-]{2,32}$")
+    name: str = Field(min_length=2,max_length=150)
+    department: str = Field(min_length=1,max_length=64)
+    price: Decimal = Field(ge=0,max_digits=10,decimal_places=2)
+    tests: list[str] = Field(min_length=2,max_length=60)
+
+
+@router.post("/{laboratory_id}/catalog/profiles",status_code=201)
+async def add_profile(laboratory_id: uuid.UUID,data: ProfileCreate,
+                      ctx: TenantContext = Depends(TenantSecurityDependency(Permission.MANAGE_ORDER)),
+                      user: User = Depends(get_current_user),db: AsyncSession = Depends(get_db)):
+    codes = [c.strip().upper() for c in data.tests]
+    found=(await db.scalars(select(TestCatalog.code).where(TestCatalog.code.in_(codes),TestCatalog.is_active.is_(True),
+                                                          TestCatalog.component_codes.is_(None)))).all()
+    if len(found)!=len(codes):
+        raise HTTPException(422,"Choose distinct active individual tests.")
+    profile=TestCatalog(tenant_id=laboratory_id,code=data.code.upper(),name=data.name,department=data.department,
+                        specimen_type="Per component",price=data.price,component_codes=codes,reference_ranges={})
+    db.add(profile)
+    try:
+        await db.flush()
+    except IntegrityError:
+        raise HTTPException(409,"Catalog code already exists.")
+    await record_audit_event(db,"PROFILE_CREATED",laboratory_id=laboratory_id,user_id=user.id,details={"profile":str(profile.id)})
+    await db.commit()
+    return {"id":profile.id}
+
+
+class CatalogRate(BaseModel):
+    department: str = Field(min_length=1,max_length=64)
+    price: Decimal = Field(ge=0,max_digits=10,decimal_places=2)
+
+
+@router.patch("/{laboratory_id}/catalog/{item_id}")
+async def update_rate(laboratory_id: uuid.UUID,item_id: uuid.UUID,data: CatalogRate,
+                      ctx: TenantContext = Depends(TenantSecurityDependency(Permission.MANAGE_ORDER)),
+                      user: User = Depends(get_current_user),db: AsyncSession = Depends(get_db)):
+    item=await db.get(TestCatalog,item_id,with_for_update=True)
+    if not item:
+        raise HTTPException(404,"Catalog item not found.")
+    item.price=data.price
+    item.department=data.department.strip()
+    await record_audit_event(db,"CATALOG_RATE_UPDATED",laboratory_id=laboratory_id,user_id=user.id,details={"item":str(item_id)})
+    await db.commit()
+    return {"id":item.id}
+
+
 # ----------------- ORDERS & SAMPLES -----------------
 
 @router.post(
@@ -103,6 +155,11 @@ async def create_order(
     context: TenantContext = Depends(TenantSecurityDependency(Permission.CREATE_ORDER)),
     session: AsyncSession = Depends(get_db)
 ) -> OrderResponse:
+    return await place_order(session, laboratory_id, data)
+
+
+async def place_order(session: AsyncSession, laboratory_id: uuid.UUID, data: OrderCreate, order_id: uuid.UUID | None = None) -> OrderResponse:
+    """Place an order inside the caller's authorized tenant transaction."""
     # Verify patient belongs to this tenant
     p_stmt = select(LabPatientRecord).where(LabPatientRecord.id == data.lab_patient_record_id)
     p_res = await session.execute(p_stmt)
@@ -110,7 +167,7 @@ async def create_order(
     if not patient:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient record not found in this laboratory")
 
-    requested_codes = [code.upper().strip() for code in data.test_codes]
+    requested_codes = list(dict.fromkeys(code.upper().strip() for code in data.test_codes))
     catalog_res = await session.execute(
         select(TestCatalog).where(TestCatalog.code.in_(requested_codes), TestCatalog.is_active == True)
     )
@@ -124,23 +181,36 @@ async def create_order(
 
     order_num = f"ORD-{uuid.uuid4().hex[:8].upper()}"
     order = TestOrder(
+        id=order_id or uuid.uuid4(),
         tenant_id=laboratory_id,
         lab_patient_record_id=patient.id,
         order_number=order_num,
+        booked_items=[{"code": code, "name": catalog_by_code[code].name, "price": str(catalog_by_code[code].price)} for code in requested_codes],
         referring_doctor=data.referring_doctor,
-        clinical_notes_encrypted=data.clinical_notes,
+        clinical_notes_encrypted=json.dumps(wrap_tenant_dek(data.clinical_notes.encode(), laboratory_id)) if data.clinical_notes else None,
         status=OrderStatus.PENDING
     )
     session.add(order)
     await session.flush()
 
-    # Generate samples and initial results for requested test codes
     created_samples: List[Sample] = []
     created_results: List[TestResult] = []
+    components = {code for item in catalog_by_code.values() for code in (item.component_codes or [])}
+    if components:
+        leaves = (await session.scalars(select(TestCatalog).where(TestCatalog.code.in_(components),
+                                      TestCatalog.is_active.is_(True),TestCatalog.component_codes.is_(None)))).all()
+        if len(leaves) != len(components):
+            raise HTTPException(409,"A booked profile contains an unavailable test.")
+        catalog_by_code.update({item.code:item for item in leaves})
+    ordered = {}
+    for requested in requested_codes:
+        for code in catalog_by_code[requested].component_codes or [requested]:
+            if code in ordered:
+                raise HTTPException(422,"Selected tests and packages overlap.")
+            ordered[code] = requested if requested != code else None
 
-    for code in requested_codes:
+    for code, profile in ordered.items():
         cat = catalog_by_code[code]
-
         # Generate unique barcode (e.g. BAR-12345678)
         barcode = f"BAR-{uuid.uuid4().hex[:10].upper()}"
         sample = Sample(
@@ -159,7 +229,7 @@ async def create_order(
             tenant_id=laboratory_id,
             order_id=order.id,
             sample_id=sample.id,
-            parameter_code=cat.code,
+            parameter_code=cat.code, profile_code=profile,
             parameter_name=cat.name,
             clinical_value="PENDING",
             unit=cat.reference_ranges.get("unit"),
@@ -196,12 +266,14 @@ async def collect_sample(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db)
 ) -> SampleResponse:
-    stmt = select(Sample).where(Sample.barcode == barcode.upper().strip())
+    stmt = select(Sample).where(Sample.barcode == barcode.upper().strip()).with_for_update()
     res = await session.execute(stmt)
     sample = res.scalar_one_or_none()
     if not sample:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sample barcode not found")
 
+    if sample.status != SampleStatus.ORDERED:
+        raise HTTPException(status_code=409, detail="Sample has already been collected or closed.")
     sample.status = SampleStatus.COLLECTED
     sample.collected_at = datetime.now(timezone.utc)
     sample.collected_by_id = current_user.id
@@ -216,7 +288,81 @@ async def collect_sample(
     return sample
 
 
+@router.post("/{laboratory_id}/samples/{barcode}/receive", response_model=SampleResponse)
+async def receive_sample(laboratory_id: uuid.UUID, barcode: str,
+                         context: TenantContext = Depends(TenantSecurityDependency(Permission.RECEIVE_SAMPLE)),
+                         session: AsyncSession = Depends(get_db)):
+    sample = await session.scalar(select(Sample).where(Sample.barcode == barcode.strip().upper()).with_for_update())
+    if not sample:
+        raise HTTPException(status_code=404, detail="Sample barcode not found")
+    if sample.status != SampleStatus.COLLECTED:
+        raise HTTPException(status_code=409, detail="Only a collected sample can be received.")
+    sample.status = SampleStatus.RECEIVED_LAB
+    await session.commit()
+    return sample
+
+
 # ----------------- ANALYZER INGESTION & VERIFICATION -----------------
+
+class RejectSample(BaseModel):
+    reason: str = Field(min_length=3,max_length=255)
+
+
+@router.post("/{laboratory_id}/samples/{barcode}/reject")
+async def reject_sample(laboratory_id: uuid.UUID, barcode: str, data: RejectSample,
+                        ctx: TenantContext = Depends(TenantSecurityDependency(Permission.REJECT_SAMPLE)),
+                        user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    sample = await db.scalar(select(Sample).where(Sample.barcode==barcode.strip().upper()).with_for_update())
+    if not sample:
+        raise HTTPException(404,"Sample not found.")
+    order = await db.get(TestOrder,sample.order_id,with_for_update=True)
+    if order.status==OrderStatus.COMPLETED or sample.status not in (SampleStatus.COLLECTED,SampleStatus.RECEIVED_LAB):
+        raise HTTPException(409,"Only collected, unreleased samples can be rejected.")
+    results=(await db.scalars(select(TestResult).where(TestResult.sample_id==sample.id).with_for_update())).all()
+    if any(r.clinical_value!="PENDING" or r.status!=ResultStatus.RAW_MACHINE_UNVERIFIED for r in results):
+        raise HTTPException(409,"Results have already been recorded. Seek a pathologist review.")
+    sample.status=SampleStatus.REJECTED
+    sample.rejection_reason=data.reason.strip()
+    replacement=Sample(order_id=order.id,tenant_id=laboratory_id,specimen_type=sample.specimen_type,
+                       barcode="BAR-"+uuid.uuid4().hex[:10].upper(),replaces_sample_id=sample.id,status=SampleStatus.ORDERED)
+    db.add(replacement)
+    await db.flush()
+    for result in results:
+        result.sample_id=replacement.id
+    await record_audit_event(db,"SAMPLE_RECOLLECTION_REQUESTED",user_id=user.id,laboratory_id=laboratory_id,
+                             details={"sample":str(sample.id),"replacement":str(replacement.id)})
+    await db.commit()
+    return {"barcode":replacement.barcode,"rejected_barcode":sample.barcode}
+
+
+@router.get("/{laboratory_id}/samples")
+async def sample_worklist(laboratory_id: uuid.UUID, page: int = Query(default=1, ge=1),
+                          context: TenantContext = Depends(TenantSecurityDependency(Permission.VIEW_ORDER)),
+                          session: AsyncSession = Depends(get_db)):
+    query = (select(Sample.id, Sample.barcode, Sample.specimen_type, Sample.status, Sample.rejection_reason, Sample.replaces_sample_id, TestOrder.order_number)
+             .join(TestOrder, Sample.order_id == TestOrder.id)
+             .order_by(TestOrder.created_at.desc(), Sample.id).offset((page - 1) * 50).limit(51))
+    rows = (await session.execute(query)).mappings().all()
+    return {"items": rows[:50], "has_more": len(rows) > 50}
+
+
+@router.get("/{laboratory_id}/worklist")
+async def lab_worklist(laboratory_id: uuid.UUID, page: int = Query(default=1, ge=1),
+                       context: TenantContext = Depends(TenantSecurityDependency(Permission.VIEW_ORDER)),
+                       session: AsyncSession = Depends(get_db)):
+    if not context.has_permission(Permission.REVIEW_RESULT):
+        raise HTTPException(403, "Result review permission is required for the clinical worklist.")
+    query = (select(TestOrder.id.label("order_id"), TestOrder.order_number, Sample.barcode, TestResult.id.label("result_id"),
+                    TestResult.parameter_name, TestResult.clinical_value, TestResult.unit, TestResult.status)
+             .join(TestResult, TestResult.order_id == TestOrder.id).join(Sample, Sample.id == TestResult.sample_id)
+             .where(TestOrder.status != OrderStatus.COMPLETED)
+             .order_by(TestOrder.created_at.desc(), TestResult.id))
+    if context.user_role == LaboratoryRole.PATHOLOGIST:
+        query = query.where(TestResult.status.in_([ResultStatus.TECH_REVIEWED, ResultStatus.PATHOLOGIST_VERIFIED]))
+    rows = await session.execute(query.limit(51).offset((page - 1) * 50))
+    items = rows.mappings().all()
+    return {"items": items[:50], "has_more": len(items) > 50}
+
 
 @router.post(
     "/{laboratory_id}/results/ingest",
@@ -230,20 +376,38 @@ async def ingest_machine_result(
     session: AsyncSession = Depends(get_db)
 ) -> TestResultResponse:
     # 1. Match barcode to active sample
-    s_stmt = select(Sample).where(Sample.barcode == data.barcode.upper().strip())
+    s_stmt = select(Sample).where(Sample.barcode == data.barcode.upper().strip()).with_for_update()
     s_res = await session.execute(s_stmt)
     sample = s_res.scalar_one_or_none()
     if not sample:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No sample matching barcode {data.barcode}")
+
+    order = await session.get(TestOrder, sample.order_id, with_for_update=True)
+    if not order or order.status == OrderStatus.COMPLETED:
+        raise HTTPException(status_code=409, detail="Order has been closed.")
+    if sample.status not in (SampleStatus.COLLECTED, SampleStatus.RECEIVED_LAB):
+        raise HTTPException(status_code=409, detail="Sample must first be collected.")
 
     # 2. Check catalog reference limits for panic values
     cat_stmt = select(TestCatalog).where(TestCatalog.code == data.parameter_code.upper().strip())
     cat_res = await session.execute(cat_stmt)
     catalog = cat_res.scalar_one_or_none()
 
-    flag = ResultFlag.NORMAL
-    if catalog and data.numeric_value is not None:
-        limits = catalog.reference_ranges
+    from app.services.reference_intervals import match_interval
+    from app.core.crypto import unwrap_tenant_dek, decrypt_aes_gcm
+    config = catalog.reference_ranges if catalog else {}
+    demographics = {}
+    if config.get("strata"):
+        record=await session.get(LabPatientRecord,order.lab_patient_record_id)
+        if record and record.wrapped_dek and record.demographics_encrypted:
+            enc=record.demographics_encrypted
+            demographics=json.loads(decrypt_aes_gcm(enc["ciphertext"],enc["nonce"],unwrap_tenant_dek(record.wrapped_dek,laboratory_id)))
+    limits = match_interval(config,demographics,order.created_at.date())
+    flag = ResultFlag.UNASSESSED
+    if data.numeric_value is not None and any(limits.get(k) is not None for k in ("low","high","panic_low","panic_high")):
+        if limits.get("unit") and data.unit and data.unit!=limits["unit"]:
+            raise HTTPException(422,"Use the configured unit for this reference interval.")
+        flag = ResultFlag.NORMAL
         low = limits.get("low")
         high = limits.get("high")
         panic_low = limits.get("panic_low")
@@ -259,13 +423,18 @@ async def ingest_machine_result(
 
     # 3. Find or update test result record
     r_stmt = select(TestResult).where(
-        TestResult.order_id == sample.order_id,
+        TestResult.sample_id == sample.id,
         TestResult.parameter_code == data.parameter_code.upper().strip()
     )
     r_res = await session.execute(r_stmt)
     result_item = r_res.scalar_one_or_none()
 
+    new_alert = flag == ResultFlag.CRITICAL_PANIC and (not result_item or result_item.flag != flag or result_item.clinical_value != data.raw_value)
     if result_item:
+        if result_item.status == ResultStatus.PATHOLOGIST_VERIFIED:
+            raise HTTPException(status_code=409, detail="Result already verified.")
+        result_item.entry_remark = data.remark
+        result_item.applied_range = limits
         result_item.raw_machine_value = data.raw_value
         result_item.clinical_value = data.raw_value
         result_item.numeric_value = data.numeric_value
@@ -278,7 +447,7 @@ async def ingest_machine_result(
             sample_id=sample.id,
             parameter_code=data.parameter_code.upper().strip(),
             parameter_name=data.parameter_name,
-            raw_machine_value=data.raw_value,
+            raw_machine_value=data.raw_value, entry_remark=data.remark, applied_range=limits,
             clinical_value=data.raw_value,
             numeric_value=data.numeric_value,
             unit=data.unit,
@@ -287,6 +456,10 @@ async def ingest_machine_result(
         )
         session.add(result_item)
 
+    if new_alert:
+        await session.flush()
+        await record_audit_event(session,"CRITICAL_VALUE_ALERT",laboratory_id=laboratory_id,
+                                 details={"result_id":str(result_item.id),"order":order.order_number,"parameter":result_item.parameter_name})
     # Move order to PROCESSING
     await session.execute(
         update(TestOrder)
@@ -309,13 +482,17 @@ async def technician_review_results(
     session: AsyncSession = Depends(get_db)
 ):
     stmt = update(TestResult).where(
+        TestResult.raw_machine_value.is_not(None),
         TestResult.id.in_(data.result_ids),
         TestResult.status == ResultStatus.RAW_MACHINE_UNVERIFIED
     ).values(
         status=ResultStatus.TECH_REVIEWED,
         technician_id=current_user.id
     )
-    await session.execute(stmt)
+    changed = (await session.execute(stmt.returning(TestResult.id))).scalars().all()
+    if not changed or len(changed) != len(set(data.result_ids)):
+        raise HTTPException(status_code=409, detail="Select results with a recorded value awaiting review.")
+    await record_audit_event(session,"RESULTS_REVIEWED",user_id=current_user.id,laboratory_id=laboratory_id,details={"results":[str(r) for r in changed]})
     await session.commit()
     return {"message": f"Successfully reviewed {len(data.result_ids)} results"}
 
@@ -332,12 +509,14 @@ async def pathologist_verify_results(
     session: AsyncSession = Depends(get_db)
 ):
     now = datetime.now(timezone.utc)
-    for res_id in data.result_ids:
-        r_stmt = select(TestResult).where(TestResult.id == res_id).options(selectinload(TestResult.order))
+    for res_id in sorted(set(data.result_ids)):
+        r_stmt = select(TestResult).where(TestResult.id == res_id).with_for_update().options(selectinload(TestResult.order))
         r_res = await session.execute(r_stmt)
         result_item = r_res.scalar_one_or_none()
         if not result_item:
-            continue
+            raise HTTPException(status_code=404, detail="Result unavailable in this laboratory.")
+        if result_item.status != ResultStatus.TECH_REVIEWED:
+            raise HTTPException(status_code=409, detail="Result requires technician review before verification.")
 
         # Delta Check Calculation: Look up previous verified numeric result for this patient
         if result_item.numeric_value is not None:
@@ -368,11 +547,131 @@ async def pathologist_verify_results(
         result_item.verified_by_id = current_user.id
         result_item.verified_at = now
 
+    await record_audit_event(session,"RESULTS_VERIFIED",user_id=current_user.id,laboratory_id=laboratory_id,details={"results":[str(r) for r in data.result_ids]})
     await session.commit()
     return {"message": "Results verified successfully"}
 
 
 # ----------------- REPORT CERTIFICATION & SIGNING -----------------
+
+async def get_order_recipient(session, order_id):
+    recipient = await session.scalar(select(GlobalPatient.patient_public_key)
+        .join(LabPatientRecord, LabPatientRecord.global_patient_id == GlobalPatient.id)
+        .join(TestOrder, TestOrder.lab_patient_record_id == LabPatientRecord.id)
+        .where(TestOrder.id == order_id).with_for_update(of=GlobalPatient))
+    if not recipient:
+        raise HTTPException(status_code=409, detail="Order requires a linked patient with an enrolled report key.")
+    return recipient
+
+
+@router.get("/{laboratory_id}/orders/{order_id}/recipient")
+async def order_recipient(laboratory_id: uuid.UUID, order_id: uuid.UUID,
+                          context: TenantContext = Depends(TenantSecurityDependency(Permission.SIGN_REPORT)),
+                          session: AsyncSession = Depends(get_db)):
+    return {"public_key": await get_order_recipient(session, order_id)}
+
+
+@router.get("/{laboratory_id}/orders/{order_id}/entry")
+async def entry_sheet(laboratory_id: uuid.UUID,order_id: uuid.UUID,ctx: TenantContext=Depends(TenantSecurityDependency(Permission.REVIEW_RESULT)),
+                      user: User=Depends(get_current_user),db: AsyncSession=Depends(get_db)):
+    from app.core.crypto import unwrap_tenant_dek, decrypt_aes_gcm
+    from sqlalchemy import text
+    order=await db.get(TestOrder,order_id)
+    if not order:
+        raise HTTPException(404,"Order not found.")
+    record=await db.get(LabPatientRecord,order.lab_patient_record_id)
+    gp=await db.get(GlobalPatient,record.global_patient_id) if record.global_patient_id else None
+    demographics={}
+    name=gp.full_name if gp else None
+    if record.wrapped_dek:
+        dek=unwrap_tenant_dek(record.wrapped_dek,laboratory_id)
+        if record.demographics_encrypted:
+            enc=record.demographics_encrypted
+            demographics=json.loads(decrypt_aes_gcm(enc["ciphertext"],enc["nonce"],dek))
+        if not name:
+            ciphertext,nonce=record.full_name_encrypted.split(":",1)
+            name=decrypt_aes_gcm(ciphertext,nonce,dek).decode()
+    rows=(await db.execute(select(TestResult,Sample.barcode,TestCatalog.department,User.full_name)
+          .join(Sample,TestResult.sample_id==Sample.id).outerjoin(TestCatalog,TestCatalog.code==TestResult.parameter_code)
+          .outerjoin(User,User.id==TestResult.verified_by_id).where(TestResult.order_id==order_id).order_by(TestResult.parameter_code))).all()
+    bill_date=await db.scalar(text("SELECT created_at FROM lab_invoices WHERE order_id=:order"),{"order":order_id})
+    await record_audit_event(db,"REPORT_ENTRY_OPENED",user_id=user.id,laboratory_id=laboratory_id,details={"order":str(order_id)})
+    await db.commit()
+    return {"order":order.order_number,"name":name,"mrn":record.lab_mrn,"health_id":gp.permanent_patient_id if gp else None,
+            "bill_date":bill_date,"referrer":order.referring_doctor,"mobile":demographics.get("mobile"),"gender":demographics.get("gender"),
+            "dob":demographics.get("dob"),"birth_year":demographics.get("birth_year"),
+            "items":[{"id":r.id,"barcode":barcode,"code":r.parameter_code,"name":r.parameter_name,"value":r.clinical_value,
+                      "unit":r.unit,"status":r.status,"flag":r.flag,"reference":r.applied_range,"remark":r.entry_remark,
+                      "profile":r.profile_code,"department":dept,"pathologist":verifier} for r,barcode,dept,verifier in rows]}
+
+
+class ClearDraft(BaseModel):
+    reason: str=Field(min_length=3,max_length=200)
+
+
+@router.post("/{laboratory_id}/results/{result_id}/clear-draft")
+async def clear_draft(laboratory_id: uuid.UUID,result_id: uuid.UUID,data:ClearDraft,
+                      ctx:TenantContext=Depends(TenantSecurityDependency(Permission.ENTER_RESULT)),
+                      user:User=Depends(get_current_user),db:AsyncSession=Depends(get_db)):
+    result=await db.get(TestResult,result_id,with_for_update=True)
+    if not result:
+        raise HTTPException(404,"Result not found.")
+    if result.status!=ResultStatus.RAW_MACHINE_UNVERIFIED:
+        raise HTTPException(409,"Only unreviewed drafts can be cleared.")
+    result.raw_machine_value=None
+    result.clinical_value="PENDING"
+    result.numeric_value=None
+    result.entry_remark=None
+    result.applied_range=None
+    result.flag=ResultFlag.UNASSESSED
+    await record_audit_event(db,"RESULT_DRAFT_CLEARED",user_id=user.id,laboratory_id=laboratory_id,
+                             details={"result":str(result_id),"reason":data.reason.strip()})
+    await db.commit()
+    return {"cleared":True}
+
+
+@router.get("/{laboratory_id}/orders/{order_id}/verified-pdf")
+async def verified_pdf(laboratory_id: uuid.UUID, order_id: uuid.UUID,
+                       ctx: TenantContext = Depends(TenantSecurityDependency(Permission.SIGN_REPORT)),
+                       user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    from io import BytesIO
+    from xml.sax.saxutils import escape
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table
+    from fastapi.responses import Response
+    from app.models.laboratory import Laboratory
+    row = (await db.execute(select(TestOrder,LabPatientRecord,GlobalPatient.full_name)
+            .join(LabPatientRecord, TestOrder.lab_patient_record_id==LabPatientRecord.id)
+            .outerjoin(GlobalPatient, LabPatientRecord.global_patient_id==GlobalPatient.id)
+            .where(TestOrder.id==order_id))).first()
+    if not row:
+        raise HTTPException(404,"Order not found.")
+    results=(await db.scalars(select(TestResult).where(TestResult.order_id==order_id).order_by(TestResult.parameter_code))).all()
+    if not results or any(r.status!=ResultStatus.PATHOLOGIST_VERIFIED for r in results):
+        raise HTTPException(409,"All results require pathologist verification.")
+    lab=await db.get(Laboratory,laboratory_id)
+    styles=getSampleStyleSheet()
+    def para(value,style="Normal"):
+        return Paragraph(escape(str(value or "")),styles[style])
+    order,record,name=row
+    story=[para(lab.name,"Title"),para("Diagnostic laboratory report","Heading1"),para(order.order_number),
+           para(f"{name or ''} · MRN {record.lab_mrn}"),para("Prepared for release by "+user.full_name),Spacer(1,16)]
+    table=[[para(label,"Heading4") for label in ("Test","Result","Unit","Flag")]]
+    for result in results:
+        table.append([para(result.parameter_name),para(result.clinical_value),para(result.unit),para(result.flag.value)])
+    story.append(Table(table,colWidths=[165,105,65,100],repeatRows=1))
+    for result in results:
+        interval=result.applied_range or {}
+        if interval.get("low") is not None or interval.get("high") is not None:
+            story.append(para(f"{result.parameter_name} reference limits: {interval.get('low','—')} to {interval.get('high','—')} {interval.get('unit','')}"))
+        if result.profile_code or result.entry_remark:
+            story.append(para(f"{result.parameter_name} · {result.profile_code or ''} · {result.entry_remark or ''}"))
+    out=BytesIO()
+    SimpleDocTemplate(out,title="Diagnostic laboratory report").build(story)
+    await record_audit_event(db,"VERIFIED_PDF_PREPARED",user_id=user.id,laboratory_id=laboratory_id,details={"order":str(order_id)})
+    await db.commit()
+    return Response(out.getvalue(),media_type="application/pdf")
+
 
 @router.post(
     "/{laboratory_id}/reports/sign",
@@ -387,6 +686,19 @@ async def sign_diagnostic_report(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db)
 ) -> ReportResponse:
+    order = await session.get(TestOrder, data.order_id, with_for_update=True)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order unavailable in this laboratory")
+    previous = await session.scalar(select(DiagnosticReport).where(DiagnosticReport.order_id == order.id)
+                                    .order_by(DiagnosticReport.version.desc()).limit(1))
+    reason = (data.amendment_reason or "").strip()
+    if previous:
+        if data.supersedes != previous.id or len(reason)<3 or previous.content_sha256==data.report_pdf_hash:
+            raise HTTPException(409,"Amendment requires the latest report, changed document and reason.")
+    elif data.supersedes or reason or order.status == OrderStatus.COMPLETED:
+        raise HTTPException(409,"Report history does not match the requested release.")
+    if not await session.scalar(select(TestResult.id).where(TestResult.order_id == order.id).limit(1)):
+        raise HTTPException(status_code=409, detail="Order has no results to certify")
     # 1. Verify that all results for this order are PATHOLOGIST_VERIFIED
     chk_stmt = select(TestResult).where(
         TestResult.order_id == data.order_id,
@@ -400,36 +712,35 @@ async def sign_diagnostic_report(
             detail=f"Cannot sign report: {len(unverified)} test results are still unverified by a pathologist"
         )
 
-    # 2. Check pathologist signing key status (reject if all enrolled keys for this lab are REVOKED)
-    keys_res = await session.execute(
-        select(PathologistSigningKey)
-        .where(
-            PathologistSigningKey.user_id == current_user.id,
-            PathologistSigningKey.laboratory_id == laboratory_id,
-        )
-        .order_by(PathologistSigningKey.key_version.desc())
-    )
-    enrolled_keys = keys_res.scalars().all()
-    if enrolled_keys and not any(k.status == "ACTIVE" for k in enrolled_keys):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Signing blocked: your Pathologist signing key has been revoked."
-        )
-
-    # 3. Create certified DiagnosticReport
+    key = await session.scalar(select(PathologistSigningKey).where(
+        PathologistSigningKey.user_id == current_user.id, PathologistSigningKey.laboratory_id == laboratory_id,
+        PathologistSigningKey.status == "ACTIVE",
+    ).with_for_update())
+    if not key:
+        raise HTTPException(status_code=403, detail="Enroll an active laboratory signing key first.")
+    recipient = await get_order_recipient(session, order.id)
+    if recipient != data.recipient_public_key:
+        raise HTTPException(status_code=409, detail="Patient key changed. Encrypt the report again.")
+    signed_payload = f"aarogen-report:v1:{laboratory_id}:{order.id}:{recipient}:{data.report_pdf_hash}"
+    if previous:
+        signed_payload += f":amends:{previous.id}:{hashlib.sha256(reason.encode()).hexdigest()}"
+    if not verify_report_ed25519(signed_payload.encode(), data.signature_ed25519, bytes.fromhex(key.public_key_hex)):
+        raise HTTPException(status_code=400, detail="Signature does not match your enrolled key.")
+    report_id = uuid.uuid4()
     report = DiagnosticReport(
-        tenant_id=laboratory_id,
-        order_id=data.order_id,
-        version=1,
-        status=ReportStatus.FINAL,
-        content_sha256=data.report_pdf_hash,
-        signature_ed25519=data.signature_ed25519,
-        signer_user_id=current_user.id,
-        signed_at=datetime.now(timezone.utc),
-        s3_storage_key=data.encrypted_s3_key
+        id=report_id, tenant_id=laboratory_id, order_id=order.id, version=previous.version + 1 if previous else 1,
+        amendment_reason=reason or None, status=ReportStatus.AMENDED if previous else ReportStatus.FINAL,
+        content_sha256=data.report_pdf_hash, signature_ed25519=data.signature_ed25519,
+        signer_user_id=current_user.id, signed_at=datetime.now(timezone.utc), s3_storage_key=f"db:{report_id}",
+        encrypted_payload={"ciphertext": data.ciphertext, "nonce": data.nonce,
+                           "signer_public_key_hex": key.public_key_hex, "signed_payload": signed_payload},
     )
     session.add(report)
+    await session.flush()
+    session.add(ReportKeyCapsule(report_id=report_id, recipient_type="PATIENT", **data.key_capsule.model_dump()))
 
+    await record_audit_event(session,"REPORT_AMENDED" if previous else "REPORT_RELEASED",user_id=current_user.id,
+                             laboratory_id=laboratory_id,details={"report":str(report_id),"version":report.version})
     # 3. Mark parent order completed
     await session.execute(
         update(TestOrder)

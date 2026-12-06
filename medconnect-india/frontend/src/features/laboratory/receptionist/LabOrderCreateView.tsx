@@ -44,9 +44,9 @@ export function LabOrderCreateView({
       });
       setMsg({
         type: "success",
-        text: `Order created (${res.order_number || "confirmed"})${res.barcode ? ` · Barcode: ${res.barcode}` : ""}`,
+        text: `Order ${res.order_number} created. Order ID ${res.id}. Sample barcodes: ${res.samples.map(s => s.barcode).join(", ")}`,
       });
-      if (res.barcode) setBarcode(res.barcode);
+      setBarcode(res.samples[0]?.barcode ?? "");
       setSelectedCodes([]);
     } catch (err: unknown) {
       setMsg({ type: "error", text: err instanceof Error ? err.message : "Order creation failed." });

@@ -1,4 +1,6 @@
 import uuid
+import asyncio
+import os
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
@@ -9,7 +11,35 @@ from app.core.database import AsyncSessionLocal
 from app.models.user import User
 from app.models.laboratory import Laboratory, LaboratoryMembership, LaboratoryRole
 from app.models.resource import LaboratoryResource
-from app.core.security import hash_password, create_access_token
+from session_helpers import issue_test_token
+from app.core.security import hash_password
+
+
+@pytest_asyncio.fixture
+async def restricted_app_engine():
+    """Provide the actual restricted-role connection used for RLS verification.
+
+    RLS checks must never silently fall back to the migration/application test
+    role.  Local contributors who have not started the dedicated PostgreSQL
+    integration database get an explicit skip rather than a suite that waits
+    indefinitely on an unreachable TCP port.
+    """
+    app_db_url = os.getenv(
+        "RLS_TEST_DATABASE_URL",
+        "postgresql+psycopg://medconnect_app_user:medconnect_app_pw@127.0.0.1:5433/medconnect_db",
+    )
+    app_engine = create_async_engine(app_db_url, echo=False, connect_args={"connect_timeout": 5})
+    try:
+        async with app_engine.connect() as connection:
+            await asyncio.wait_for(connection.execute(text("SELECT 1")), timeout=6)
+    except Exception as exc:
+        await app_engine.dispose()
+        pytest.skip(f"Restricted-role PostgreSQL RLS integration database unavailable: {exc.__class__.__name__}")
+
+    try:
+        yield app_engine
+    finally:
+        await app_engine.dispose()
 
 
 @pytest_asyncio.fixture
@@ -116,16 +146,16 @@ async def test_tenant_isolation_scenarios_1_to_7(client: AsyncClient, setup_test
     lab_a = data["lab_a_id"]
     lab_b = data["lab_b_id"]
 
-    rupesh_token = create_access_token(subject=data["rupesh_id"], claims={"laboratory_id": lab_a})
+    rupesh_token = await issue_test_token(subject=data["rupesh_id"], claims={"laboratory_id": lab_a})
     rupesh_headers = {"Authorization": f"Bearer {rupesh_token}"}
 
-    user_b_token = create_access_token(subject=data["user_b_id"], claims={"laboratory_id": lab_b})
+    user_b_token = await issue_test_token(subject=data["user_b_id"], claims={"laboratory_id": lab_b})
     user_b_headers = {"Authorization": f"Bearer {user_b_token}"}
 
-    outsider_token = create_access_token(subject=data["outsider_id"])
+    outsider_token = await issue_test_token(subject=data["outsider_id"])
     outsider_headers = {"Authorization": f"Bearer {outsider_token}"}
 
-    deactivated_token = create_access_token(subject=data["deactivated_id"], claims={"laboratory_id": lab_a})
+    deactivated_token = await issue_test_token(subject=data["deactivated_id"], claims={"laboratory_id": lab_a})
     deactivated_headers = {"Authorization": f"Bearer {deactivated_token}"}
 
     # 1. Rupesh CAN access Laboratory A's resources
@@ -172,16 +202,14 @@ async def test_tenant_isolation_scenarios_1_to_7(client: AsyncClient, setup_test
 
 
 @pytest.mark.asyncio
-async def test_direct_database_queries_through_restricted_role_respect_rls(setup_test_laboratories):
+async def test_direct_database_queries_through_restricted_role_respect_rls(setup_test_laboratories, restricted_app_engine):
     """Verification 8: Direct database queries through the restricted application role respect RLS."""
     data = setup_test_laboratories
     lab_a_id = uuid.UUID(data["lab_a_id"])
     lab_b_id = uuid.UUID(data["lab_b_id"])
 
     # Connect strictly as restricted application role: medconnect_app_user (NOSUPERUSER, NOBYPASSRLS)
-    app_db_url = "postgresql+psycopg://medconnect_app_user:medconnect_app_pw@127.0.0.1:5433/medconnect_db"
-    app_engine = create_async_engine(app_db_url, echo=False)
-    AppSession = async_sessionmaker(bind=app_engine, class_=AsyncSession, expire_on_commit=False)
+    AppSession = async_sessionmaker(bind=restricted_app_engine, class_=AsyncSession, expire_on_commit=False)
 
     async with AppSession() as session:
         # A. Query WITHOUT setting app.current_tenant_id (Should FAIL CLOSED -> return 0 rows)
@@ -214,17 +242,15 @@ async def test_direct_database_queries_through_restricted_role_respect_rls(setup
             assert row.laboratory_id == lab_b_id
             assert row.laboratory_id != lab_a_id
 
-    await app_engine.dispose()
-
-
 @pytest.mark.asyncio
-async def test_connection_and_transaction_reuse_does_not_leak_tenant_context(setup_test_laboratories):
+async def test_connection_and_transaction_reuse_does_not_leak_tenant_context(setup_test_laboratories, restricted_app_engine):
     """Verification 9: Connection and transaction reuse do not leak tenant context."""
     data = setup_test_laboratories
     lab_a_id = uuid.UUID(data["lab_a_id"])
 
-    app_db_url = "postgresql+psycopg://medconnect_app_user:medconnect_app_pw@127.0.0.1:5433/medconnect_db"
-    app_engine = create_async_engine(app_db_url, pool_size=1, max_overflow=0)
+    # Use a single-connection pool so the next transaction proves that SET
+    # LOCAL tenant context does not leak when the same physical connection is reused.
+    app_engine = create_async_engine(restricted_app_engine.url, pool_size=1, max_overflow=0, connect_args={"connect_timeout": 5})
     AppSession = async_sessionmaker(bind=app_engine, class_=AsyncSession, expire_on_commit=False)
 
     # Transaction 1: Sets context to Lab A and commits

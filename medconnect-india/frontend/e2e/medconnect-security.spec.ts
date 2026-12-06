@@ -1,6 +1,6 @@
 import { test, expect, request as playwrightRequest } from "@playwright/test";
 
-const API_BASE = "http://127.0.0.1:8000/api/v1";
+const API_BASE = `${process.env.E2E_BASE_URL || "http://127.0.0.1:3000"}/api/v1`;
 
 test.describe("MedConnect India — End-to-End Security & Clinical Workflows (A-L)", () => {
   test("Browser Auth uses HttpOnly cookies + CSRF with zero localStorage JWTs", async ({ page, context }) => {
@@ -23,7 +23,7 @@ test.describe("MedConnect India — End-to-End Security & Clinical Workflows (A-
 
     await page.waitForURL((url) => url.pathname === "/" || url.pathname.startsWith("/patient"), { timeout: 15_000 });
     await page.goto("/patient");
-    await expect(page.locator("h1")).toContainText("Patient Health Records");
+    await expect(page.locator("h1")).toContainText("Welcome back");
 
     // Verify NO JWTs in localStorage
     const lsAccess = await page.evaluate(() => localStorage.getItem("medconnect_access_token"));
@@ -42,15 +42,40 @@ test.describe("MedConnect India — End-to-End Security & Clinical Workflows (A-
 
     // Reload page -> session persists via HttpOnly cookie
     await page.reload();
-    await expect(page.locator("h1")).toContainText("Patient Health Records");
+    await expect(page.locator("h1")).toContainText("Welcome back");
 
     await api.dispose();
   });
 
+  for (const [role, route, heading] of [
+    ["Doctor", "/dashboard/doctor/profile", "Doctor Profile"],
+    ["Laboratory", "/lab", "Laboratory access"],
+  ] as const) {
+    test(role + " registration and returning login open the correct workspace", async ({ page }) => {
+      const email = "role-" + crypto.randomUUID() + "@example.in";
+      const password = "WorkspacePass!2026";
+      await page.goto("/register");
+      await page.getByRole("button", { name: role, exact: true }).click();
+      await page.locator("#fullName").fill("Workspace Member");
+      await page.locator("#email").fill(email);
+      await page.locator("#password").fill(password);
+      await page.locator('button[type="submit"]').click();
+      await expect(page).toHaveURL(new RegExp(route + "$"));
+      await expect(page.getByRole("heading", { level: 1 })).toContainText(heading);
+      await page.getByRole("button", { name: "Logout", exact: true }).first().click();
+      await page.goto("/login");
+      await page.locator('input[type="email"]').fill(email);
+      await page.locator('input[type="password"]').fill(password);
+      await page.locator('button[type="submit"]').click();
+      await expect(page).toHaveURL(new RegExp(route + "$"));
+      await expect(page.getByRole("heading", { level: 1 })).toContainText(heading);
+    });
+  }
+
   test("UI Registration, Recovery & Clinical Workflows A-L + Negative Tests", async ({ page }) => {
     // Verify Register page renders OTP flow (Workflow A & B)
     await page.goto("/register");
-    await expect(page.locator("body")).toContainText("MedConnect");
+    await expect(page.locator("body")).toContainText("AAROGEN");
     await expect(page.locator('input[placeholder*="full name" i], input[type="text"]').first()).toBeVisible();
 
     // Verify Recovery page renders demographic challenge UI (Workflow C)
@@ -91,7 +116,7 @@ test.describe("MedConnect India — End-to-End Security & Clinical Workflows (A-
     const manifestRes = await page.request.get("/manifest.webmanifest");
     expect(manifestRes.status()).toBe(200);
     const manifest = await manifestRes.json();
-    expect(manifest.name).toBe("MedConnect India");
+    expect(manifest.name).toBe("AAROGEN");
     expect(manifest.display).toBe("standalone");
     expect(manifest.icons.length).toBeGreaterThanOrEqual(2);
     expect((await page.request.get("/icons/icon-192x192.png")).status()).toBe(200);
@@ -118,7 +143,7 @@ test.describe("MedConnect India — End-to-End Security & Clinical Workflows (A-
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
       expect(overflow).toBe(false);
     }
-    await expect(page.locator("h1")).toContainText("Connected Healthcare. Simplified for Everyone.");
+    await expect(page.locator("h1")).toContainText("Your diagnostic care,");
     await expect(page.locator('img[src="/assets/hero-healthcare-team.webp"]')).toBeVisible();
 
     // Verify new public routes render cleanly
@@ -162,13 +187,13 @@ test.describe("MedConnect India — End-to-End Security & Clinical Workflows (A-
     // 1. Desktop: Doctor Portal shows unverified identity warning + profile tab
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/dashboard/doctor");
-    await expect(page.locator("h1")).toContainText("Doctor Portal");
-    await expect(page.locator("body")).toContainText("Unverified Identity");
+    await expect(page.locator("h1")).toContainText("Welcome, Dr. E2E");
+    await expect(page.locator("body")).toContainText("Doctor Enrollment Required");
 
     // 2. Mobile: Patient Manage Doctor Access tab renders cleanly without overflow
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/patient");
-    await page.click('button:has-text("Manage Doctor Access")');
+    await page.goto("/patient/consent");
     await expect(page.locator("body")).toContainText("Pending Consent Requests");
     await expect(page.locator("body")).toContainText("cannot retrieve copies already downloaded");
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
@@ -190,16 +215,16 @@ test.describe("MedConnect India — End-to-End Security & Clinical Workflows (A-
     await page.waitForURL((url) => url.pathname === "/" || url.pathname.startsWith("/patient"), { timeout: 15_000 });
 
     await page.goto("/dashboard/doctor");
-    await page.click('button:has-text("My Profile")');
-    await page.fill('input[placeholder="e.g. KMC-48192-2012"]', `KMC-ZK-${uid}`);
+    await page.goto("/dashboard/doctor/profile");
+    await page.fill('input[placeholder="e.g. NMC-MH-2021-4821"]', `KMC-ZK-${uid}`);
     await page.fill('input[placeholder="e.g. Internal Medicine"]', "Pathology Review");
-    await page.fill('input[placeholder="e.g. City Care Clinic"]', "ZK Clinic");
-    await page.click('button:has-text("Save Doctor Profile")');
+    await page.fill('input[placeholder="e.g. AAROGEN Care Clinic"]', "ZK Clinic");
+    await page.click('button:has-text("Save & Enroll Credentials")');
     await expect(page.locator("body")).toContainText("Medical registration remains unverified");
 
-    await page.fill('input[placeholder="Min 8-char passphrase"]', "DoctorVaultPass!2026");
-    await page.click('button:has-text("Create & Enroll")');
-    await expect(page.locator("body")).toContainText("Active Key: v1 (ACTIVE)");
+    await page.fill('input[placeholder="New vault passphrase (min 8 chars)"]', "DoctorVaultPass!2026");
+    await page.getByRole("button", { name: "Enroll", exact: true }).click();
+    await expect(page.locator("body")).toContainText("Key v1 (ACTIVE)");
     await expect(page.locator("body")).toContainText("Fingerprint:");
 
     // 2. Register a synthetic Patient via /auth/register, create Patient Vault & Demo Report in UI
@@ -220,14 +245,14 @@ test.describe("MedConnect India — End-to-End Security & Clinical Workflows (A-
     await page.goto("/patient");
 
     // Create Patient Vault and generate a synthetic encrypted report
-    await page.click('button:has-text("Initialize Security Vault")');
-    await page.fill('input[placeholder="Enter a strong passphrase"]', "PatientVaultPass!2026");
-    await page.click('button:has-text("Initialize Vault")');
-    await expect(page.locator("body")).toContainText("Vault Active (X25519 Ready)");
+    await page.goto("/patient/reports");
+    await page.getByRole("button", { name: "Create Vault" }).click();
+    await page.fill('input[placeholder="Enter vault passphrase"]', "PatientVaultPass!2026");
+    await page.click('button:has-text("Initialize & Register Key")');
+    await expect(page.locator("body")).toContainText("Unlocked in Memory");
 
-    await page.click('button:has-text("Diagnostic Reports (")');
-    await page.click('button:has-text("Provision Certified Test Report")');
-    await expect(page.locator("body")).toContainText("Official diagnostic report generated");
+    await page.click('button:has-text("Generate Demo Report")');
+    await expect(page.locator("body")).toContainText("Demo encrypted report generated");
 
     // Fetch patient's permanent_patient_id and disclosing lab tenant_id
     const pLogin = await api.post(`${API_BASE}/auth/login`, { data: { email: patEmail, password: patPw } });
@@ -258,7 +283,7 @@ test.describe("MedConnect India — End-to-End Security & Clinical Workflows (A-
     await docCtx.dispose();
 
     // 3. Patient views pending request with Doctor Key Fingerprint, approves & browser re-wraps DEK capsule
-    await page.click('button:has-text("Manage Doctor Access")');
+    await page.locator('a[href="/patient/consent"]:visible').first().click();
     await expect(page.locator("body")).toContainText("Dr. ZK E2E");
     await expect(page.locator("body")).toContainText("Key Fingerprint:");
     await page.locator('button:text-is("Approve")').click();

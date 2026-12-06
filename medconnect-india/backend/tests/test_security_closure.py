@@ -11,7 +11,8 @@ from sqlalchemy import select, text
 from app.core import crypto
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal, set_tenant_context
-from app.core.security import hash_password, create_access_token
+from session_helpers import issue_test_token
+from app.core.security import hash_password
 from app.models.laboratory import Laboratory, LaboratoryMembership, LaboratoryRole
 from app.models.patient import GlobalPatient, LabPatientRecord
 from app.models.user import User
@@ -72,8 +73,8 @@ async def test_pathologist_key_enrollment_rotation_revocation_and_tampering(clie
         await session.commit()
         lab_id, admin_id, path_id, out_id = str(lab.id), str(admin.id), str(path.id), str(outsider.id)
 
-    admin_h = {"Authorization": f"Bearer {create_access_token(subject=admin_id, claims={'laboratory_id': lab_id})}"}
-    path_h = {"Authorization": f"Bearer {create_access_token(subject=path_id, claims={'laboratory_id': lab_id})}"}
+    admin_h = {"Authorization": f"Bearer {await issue_test_token(subject=admin_id, claims={'laboratory_id': lab_id})}"}
+    path_h = {"Authorization": f"Bearer {await issue_test_token(subject=path_id, claims={'laboratory_id': lab_id})}"}
 
     priv1, pub1 = crypto.generate_ed25519_keypair()
     pub1_hex = pub1.hex()
@@ -158,7 +159,7 @@ async def test_break_glass_disabled_without_live_nmc_verification(client: AsyncC
         await session.commit()
         lab_id, gp_id, path_id = str(lab.id), str(gp.id), str(path.id)
 
-    path_h = {"Authorization": f"Bearer {create_access_token(subject=path_id, claims={'laboratory_id': lab_id})}"}
+    path_h = {"Authorization": f"Bearer {await issue_test_token(subject=path_id, claims={'laboratory_id': lab_id})}"}
     orig_flag = settings.ENABLE_VERIFIED_NMC_BREAK_GLASS
     try:
         settings.ENABLE_VERIFIED_NMC_BREAK_GLASS = False

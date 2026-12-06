@@ -4,6 +4,7 @@ import asyncio
 from typing import AsyncGenerator
 
 if sys.platform == "win32":
+    # See app.main: Psycopg async is incompatible with ProactorEventLoop.
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 from sqlalchemy import text

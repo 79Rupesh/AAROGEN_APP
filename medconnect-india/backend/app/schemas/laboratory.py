@@ -6,6 +6,7 @@ from app.models.laboratory import LaboratoryRole
 
 
 class LaboratoryCreate(BaseModel):
+    owner_email: Optional[EmailStr] = None
     name: str = Field(min_length=2, max_length=255)
     code: str = Field(min_length=2, max_length=64, description="Unique lab code, e.g. LAB-DEL-01")
     license_number: str = Field(min_length=2, max_length=128)

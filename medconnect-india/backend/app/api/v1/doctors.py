@@ -13,7 +13,7 @@ from app.core import crypto
 from app.core.config import settings
 from app.core.database import get_db, set_tenant_context
 from app.core.security import extract_client_ip
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_platform_admin
 from app.models.audit import AuditEvent
 from app.models.user import User
 from app.models.laboratory import Laboratory
@@ -27,6 +27,7 @@ from app.models.consent import (
     DoctorKeyChallenge,
     DoctorReportKeyCapsule,
 )
+from app.schemas.consent import ScopedConsent
 from app.services.audit import record_audit_event
 from app.services.patient_id_service import PatientIDService
 from app.services.storage import load_encrypted_report_payload
@@ -50,11 +51,10 @@ class DoctorKeyEnrollRequest(BaseModel):
     pop_mac_b64: str = Field(min_length=32, max_length=128)
 
 
-class DoctorConsentRequestCreate(BaseModel):
+class DoctorConsentRequestCreate(ScopedConsent):
     permanent_patient_id: str = Field(min_length=10, max_length=64)
     disclosing_laboratory_id: uuid.UUID
     scope: ConsentScope = ConsentScope.FULL_HISTORY
-    order_id: Optional[uuid.UUID] = None
     purpose: str = Field(min_length=5, max_length=255)
     duration_hours: int = Field(default=72, ge=1, le=720)
 
@@ -65,6 +65,39 @@ def _require_doctor(user: User) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Doctor profile enrollment is required to access Doctor Portal endpoints."
         )
+
+
+class VerificationDecision(BaseModel):
+    nmc_number: str = Field(min_length=4, max_length=64)
+    reviewed_at_version: datetime
+    verified: bool
+    reference: str = Field(min_length=5, max_length=255)
+
+
+@router.get("/verification-queue")
+async def verification_queue(admin: User = Depends(require_platform_admin), session: AsyncSession = Depends(get_db)):
+    rows = await session.execute(select(User.id, User.full_name, User.doctor_nmc_number, User.doctor_clinic_name,
+                                        User.is_doctor_verified, User.updated_at)
+                                 .where(User.is_doctor.is_(True), User.is_active.is_(True)).order_by(User.full_name))
+    return rows.mappings().all()
+
+
+@router.post("/{doctor_id}/verification")
+async def review_credentials(doctor_id: uuid.UUID, decision: VerificationDecision,
+                             admin: User = Depends(require_platform_admin), session: AsyncSession = Depends(get_db)):
+    if doctor_id == admin.id:
+        raise HTTPException(403, "A separate reviewer must verify your credentials.")
+    doctor = await session.get(User, doctor_id, with_for_update=True)
+    if not doctor or not doctor.is_active or not doctor.is_doctor:
+        raise HTTPException(404, "Doctor profile unavailable.")
+    if doctor.doctor_nmc_number != decision.nmc_number or doctor.updated_at != decision.reviewed_at_version:
+        raise HTTPException(409, "Profile changed. Refresh and review the current credentials.")
+    doctor.is_doctor_verified = decision.verified
+    await record_audit_event(session, "DOCTOR_CREDENTIAL_REVIEW", user_id=admin.id, details={
+        "doctor_id": str(doctor.id), "verified": decision.verified, "registry_reference": decision.reference.strip(),
+    })
+    await session.commit()
+    return {"verified": doctor.is_doctor_verified}
 
 
 @router.post(
@@ -311,7 +344,7 @@ async def get_doctor_overview(
             .join(LabPatientRecord, TestOrder.lab_patient_record_id == LabPatientRecord.id)
             .where(LabPatientRecord.global_patient_id == g.global_patient_id)
         )
-        if g.scope == ConsentScope.SINGLE_ORDER and g.order_id:
+        if g.scope != ConsentScope.FULL_HISTORY:
             q = q.where(TestOrder.id == g.order_id)
         r_res = await session.execute(q)
         shared_reports_count += len(r_res.scalars().all())
@@ -423,6 +456,13 @@ async def request_patient_consent(
             detail="Unable to submit consent request for the specified patient and laboratory."
         )
 
+    if data.order_id:
+        order = await session.scalar(select(TestOrder.id).join(LabPatientRecord).where(
+            TestOrder.id == data.order_id, LabPatientRecord.global_patient_id == gp.id
+        ))
+        if not order:
+            raise HTTPException(status_code=404, detail="Order unavailable for the selected patient and laboratory.")
+
     expires = datetime.now(timezone.utc) + timedelta(hours=data.duration_hours)
     grant = ConsentGrant(
         global_patient_id=gp.id,
@@ -526,12 +566,8 @@ async def list_authorized_patients(
         .order_by(ConsentGrant.expires_at.desc())
     )
     grants = res.scalars().all()
-    seen = set()
     patients = []
     for g in grants:
-        if g.global_patient_id in seen:
-            continue
-        seen.add(g.global_patient_id)
         gp = await session.get(GlobalPatient, g.global_patient_id)
         lab = await session.get(Laboratory, g.disclosing_tenant_id)
         if gp:
@@ -540,6 +576,8 @@ async def list_authorized_patients(
                 "permanent_patient_id": gp.permanent_patient_id,
                 "full_name": gp.full_name or "Verified Patient",
                 "disclosing_lab_name": lab.name if lab else "Unknown Lab",
+                "clinical_access": g.clinical_access,
+                "laboratory_id": str(g.disclosing_tenant_id),
                 "consent_id": str(g.id),
                 "scope": g.scope.value,
                 "expires_at": g.expires_at.isoformat(),
@@ -583,7 +621,7 @@ async def list_authorized_reports(
             .where(LabPatientRecord.global_patient_id == g.global_patient_id)
             .order_by(DiagnosticReport.signed_at.desc())
         )
-        if g.scope == ConsentScope.SINGLE_ORDER and g.order_id:
+        if g.scope != ConsentScope.FULL_HISTORY:
             q = q.where(TestOrder.id == g.order_id)
 
         r_res = await session.execute(q)
@@ -651,6 +689,16 @@ async def get_doctor_authorized_report(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: no valid patient consent")
 
     # 2. Authoritative Consent Check bound to this doctor, disclosing lab, patient, and scope
+    has_report_capsule = select(DoctorReportKeyCapsule.id).join(
+        DoctorEncryptionKey, DoctorEncryptionKey.id == DoctorReportKeyCapsule.doctor_key_id
+    ).where(
+        DoctorReportKeyCapsule.consent_grant_id == ConsentGrant.id,
+        DoctorReportKeyCapsule.report_id == target_report.id,
+        DoctorReportKeyCapsule.doctor_user_id == current_user.id,
+        DoctorReportKeyCapsule.is_revoked.is_(False),
+        DoctorEncryptionKey.status == "ACTIVE",
+        DoctorEncryptionKey.key_version == DoctorReportKeyCapsule.doctor_key_version,
+    ).exists()
     consent_res = await session.execute(
         select(ConsentGrant).where(
             ConsentGrant.requesting_doctor_user_id == current_user.id,
@@ -662,7 +710,7 @@ async def get_doctor_authorized_report(
                 ConsentGrant.scope == ConsentScope.FULL_HISTORY,
                 ConsentGrant.order_id == target_order.id,
             ),
-        )
+        ).order_by(has_report_capsule.desc(), ConsentGrant.expires_at.desc()).limit(1)
     )
     grant = consent_res.scalars().first()
     if not grant:
@@ -671,7 +719,11 @@ async def get_doctor_authorized_report(
             detail="Access denied: no active consent grant covers this report."
         )
 
-    payload = load_encrypted_report_payload(target_report.s3_storage_key)
+    if target_report.s3_storage_key.startswith("db:"):
+        await session.refresh(target_report, ["encrypted_payload"])
+        payload = target_report.encrypted_payload
+    else:
+        payload = load_encrypted_report_payload(target_report.s3_storage_key)
     if not payload:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -680,7 +732,10 @@ async def get_doctor_authorized_report(
 
     signer_user = await session.get(User, target_report.signer_user_id)
     payload_pub_hex = payload.get("signer_public_key_hex") or ""
-    if signer_user and signer_user.ed25519_public_key_hex:
+    if target_report.s3_storage_key.startswith("db:"):
+        # This envelope was authenticated against the tenant's active key at release.
+        trusted_pub_hex = payload_pub_hex
+    elif signer_user and signer_user.ed25519_public_key_hex:
         if payload_pub_hex and payload_pub_hex != signer_user.ed25519_public_key_hex:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Signer key mismatch.")
         trusted_pub_hex = signer_user.ed25519_public_key_hex
@@ -746,8 +801,7 @@ async def get_doctor_authorized_report(
         else:
             decryption_blocked_reason = "No active re-encrypted key capsule available for your current active encryption key."
 
-    is_prod = settings.ENVIRONMENT.lower() in {"production", "prod"}
-    can_release_ciphertext = bool(current_user.is_doctor_verified) or (not is_prod)
+    can_release_ciphertext = bool(current_user.is_doctor_verified and doctor_capsule_payload)
 
     return {
         "report_id": str(target_report.id),

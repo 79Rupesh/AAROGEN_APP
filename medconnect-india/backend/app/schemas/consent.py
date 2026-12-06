@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import Optional, Dict, Any, List
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 from app.models.consent import ConsentStatus, ConsentScope
 
 
@@ -34,11 +34,22 @@ class ConsentCapsulesUploadRequest(BaseModel):
     capsules: List[DoctorKeyCapsuleUploadItem] = Field(min_length=1, max_length=200)
 
 
-class ConsentCreateRequest(BaseModel):
-    global_patient_id: uuid.UUID
-    requesting_tenant_id: uuid.UUID
+class ScopedConsent(BaseModel):
     scope: ConsentScope = ConsentScope.SINGLE_ORDER
     order_id: Optional[uuid.UUID] = None
+
+    @model_validator(mode="after")
+    def validate_order_scope(self):
+        if self.scope == ConsentScope.EMERGENCY_SUMMARY:
+            raise ValueError("Use the separate emergency access workflow")
+        if (self.scope == ConsentScope.SINGLE_ORDER) != (self.order_id is not None):
+            raise ValueError("Select an order for single-order consent only")
+        return self
+
+
+class ConsentCreateRequest(ScopedConsent):
+    global_patient_id: uuid.UUID
+    requesting_tenant_id: uuid.UUID
     duration_hours: int = Field(default=48, ge=1, le=720)
     re_encrypted_key_capsule: Optional[Dict[str, Any]] = None
 
@@ -63,6 +74,7 @@ class ConsentResponse(BaseModel):
 
 
 class PatientConsentDetailResponse(BaseModel):
+    clinical_access: bool = False
     id: uuid.UUID
     global_patient_id: uuid.UUID
     requesting_tenant_id: Optional[uuid.UUID] = None

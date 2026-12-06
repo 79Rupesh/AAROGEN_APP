@@ -60,7 +60,7 @@ async def create_qc_lot(
 )
 async def list_qc_lots(
     laboratory_id: uuid.UUID,
-    context: TenantContext = Depends(TenantSecurityDependency(Permission.MANAGE_QC)),
+    context: TenantContext = Depends(TenantSecurityDependency(Permission.VIEW_QC)),
     session: AsyncSession = Depends(get_db)
 ) -> List[QCLotResponse]:
     stmt = (
@@ -87,8 +87,9 @@ async def record_qc_run(
     # 1. Fetch QC lot
     lot_stmt = select(QualityControlLot).where(
         QualityControlLot.tenant_id == laboratory_id,
-        QualityControlLot.id == data.qc_lot_id
-    )
+        QualityControlLot.id == data.qc_lot_id,
+        QualityControlLot.is_active.is_(True),
+    ).with_for_update()
     lot_res = await session.execute(lot_stmt)
     lot = lot_res.scalar_one_or_none()
     if not lot:
@@ -101,11 +102,11 @@ async def record_qc_run(
             QualityControlRun.tenant_id == laboratory_id,
             QualityControlRun.qc_lot_id == lot.id
         )
-        .order_by(QualityControlRun.run_timestamp.asc())
+        .order_by(QualityControlRun.run_timestamp.desc(), QualityControlRun.id.desc())
         .limit(15)
     )
     hist_res = await session.execute(hist_stmt)
-    historical_z_scores = [row[0] for row in hist_res.all()]
+    historical_z_scores = [row[0] for row in reversed(hist_res.all())]
 
     # 3. Evaluate Westgard Rules
     status_str, violations = WestgardQCEngine.evaluate_rules(
@@ -150,7 +151,7 @@ async def record_qc_run(
 async def get_levey_jennings_runs(
     laboratory_id: uuid.UUID,
     qc_lot_id: uuid.UUID,
-    context: TenantContext = Depends(TenantSecurityDependency(Permission.MANAGE_QC)),
+    context: TenantContext = Depends(TenantSecurityDependency(Permission.VIEW_QC)),
     session: AsyncSession = Depends(get_db)
 ) -> List[QCRunResponse]:
     stmt = (
