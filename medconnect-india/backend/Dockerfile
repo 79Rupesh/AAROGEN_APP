@@ -37,7 +37,7 @@ ENV PYTHONPATH=/app
 COPY --chown=medconnect:medconnect . /app
 
 # Make entrypoint executable
-RUN chmod +x /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh && install -d -o medconnect -g medconnect -m 0700 /app/data/reports
 
 USER medconnect
 

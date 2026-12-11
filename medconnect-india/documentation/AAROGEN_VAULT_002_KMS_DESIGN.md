@@ -1,0 +1,14 @@
+# VAULT-002 key custody
+
+Each new document receives a random 256-bit DEK. The application's encryption helper uses the DEK once for the document. The KMS interface wraps that DEK under a tenant-selected KEK. The database stores a KMS version and opaque wrapped blob. The KEK registry and provider credentials live outside the document database.
+
+`ManagedKMS` resolves an integer version through a trusted map of tenant-to-immutable provider key identifiers. Both Encrypt and Decrypt supply the selected identifier and an encryption context containing a SHA-256 binding of the versioned document metadata. Returned provider identities must match, and a recovered DEK must be 32 bytes. The context contains no raw patient identifiers or health information. The implementation uses symmetric KMS keys. The offline SDK contract exercises request and response shapes. No managed key was provisioned.
+
+## Lifecycle
+
+- **Rotation.** Register a new immutable key identifier for the tenant and advance its current version. The trusted maintenance call locks a document and rewraps the existing DEK under the new KEK, verifies the wrap, updates the capsule and commits an audit entry. The document ciphertext stays byte-identical. Keep older key material available for authorized backup snapshots until the recovery inventory permits retirement.
+- **Revocation.** Remove a revoked version from the trusted decrypt registry and enforce provider disable/deny policy. Forbid automatic fallback and undeclared key identifiers. A revoked, missing or timed-out key prevents plaintext release. Revocation of one capsule cannot erase a copy already released.
+- **Controlled recovery.** A separate custody process supplies a pinned signer registry. Two distinct Ed25519 public keys must validate signatures over the request UUID, tenant, version, immutable provider key ID and short expiry. The custodian must atomically consume the request, verify the external key inventory and reject disabled/revoked keys. The medical application receives no KEK. No HTTP recovery or key-administration endpoint is installed. The test custodian exercises encrypted escrow, duplicate signer rejection, tampered context, expiry and replay. Actual provider recovery depends on its supported key origin, retention and disaster-recovery procedures.
+- **Audit and access.** Normal workload credentials should only wrap and unwrap keys for an authorized tenant/context. Rotation and recovery require separately provisioned operator identities. The trusted Python maintenance boundary expects an already authorized caller. Confirm operator separation, durable approval records, provider-side revocation, replay prevention and independent backup custody during provider acceptance.
+
+[KMS adapter](../backend/app/phr/kms.py) · [Recovery approval verification](../backend/app/phr/key_recovery.py) · [AWS KMS encryption context](https://docs.aws.amazon.com/kms/latest/developerguide/encrypt_context.html)

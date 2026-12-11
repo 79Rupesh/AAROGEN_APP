@@ -14,7 +14,7 @@ export function LabOrderCreateView({
   roleTitle: string;
   baseHref: string;
 }) {
-  const { activeLab, labId, patients, catalog, isLoading } = useLaboratoryData();
+  const { activeLab, labId, patients, catalog, isLoading } = useLaboratoryData({ patients: true, catalog: true });
   const [patientRecordId, setPatientRecordId] = useState("");
   const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
   const [barcode, setBarcode] = useState("");

@@ -6,16 +6,22 @@ from httpx import AsyncClient
 from datetime import datetime, timezone, timedelta
 
 from app.core.config import Settings, INSECURE_DEFAULT_SECRET, INSECURE_DEFAULT_PEPPER, settings
-from app.services.patient_id_service import PatientIDService, CROCKFORD_ALPHABET
+from app.services.patient_id_service import PatientIDService, CROCKFORD_ALPHABET, compute_checksum
 from app.services.otp_service import OTPService, MockSMSProvider, _mock_provider, _ip_request_timestamps
 
 
-def test_patient_id_entropy_and_format():
-    """Validates that permanent Patient IDs provide 128+ bits entropy, correct format, and checksum integrity."""
+# Fixed printed v1 card with varied symbols for legacy checksum regression coverage.
+LEGACY_BODY = CROCKFORD_ALPHABET[:26]
+LEGACY_CARD = "MC-P-" + "-".join([LEGACY_BODY[:5], LEGACY_BODY[5:10], LEGACY_BODY[10:15],
+                                   LEGACY_BODY[15:20], LEGACY_BODY[20:], compute_checksum(LEGACY_BODY)])
+
+
+def test_numeric_health_id_format():
+    """Check the issued decimal format, checksum and distinct samples."""
     generated_ids = set()
     for _ in range(50):
         pid = PatientIDService.generate_permanent_patient_id()
-        assert pid.startswith("MC-P-"), f"Invalid prefix: {pid}"
+        assert re.fullmatch(r"[0-9]{14}", pid)
         assert PatientIDService.validate_patient_id(pid) is True, f"Checksum validation failed for: {pid}"
         
         # Verify single-character mutation is caught by checksum
@@ -31,7 +37,8 @@ def test_patient_id_entropy_and_format():
 
 def test_single_character_mutation_detected_at_all_positions():
     """Mathematically proves 100% single-character substitution error detection across all 26 positions."""
-    pid = PatientIDService.generate_permanent_patient_id()
+    pid = LEGACY_CARD
+    assert PatientIDService.validate_patient_id(pid)
     parts = pid.split("-")
     data_groups = parts[2:7]
     data_chars = list("".join(data_groups))
@@ -145,7 +152,7 @@ async def test_patient_self_registration_end_to_end(client: AsyncClient):
     assert card["full_name"] == patient_name
     assert card["card_status"] == "ACTIVE"
     pid = card["permanent_patient_id"]
-    assert pid.startswith("MC-P-")
+    assert re.fullmatch(r"[0-9]{14}", pid)
     assert PatientIDService.validate_patient_id(pid) is True
 
     # 4. QR payload verification: contains ZERO demographics, ZERO medical records
@@ -200,7 +207,7 @@ async def test_patient_id_recovery_workflow_and_privacy_masking(client: AsyncCli
     original_pid = reg.json()["permanent_patient_id"]
 
     # 2. Unknown mobile recovery request (anti-enumeration check)
-    unknown_mobile = "9111111111"
+    unknown_mobile = f"91{secrets.randbelow(10**8):08d}"
     anon_req = await client.post("/api/v1/patients/otp/request", json={
         "phone_number": unknown_mobile,
         "purpose": "ID_RECOVERY"
@@ -214,6 +221,11 @@ async def test_patient_id_recovery_workflow_and_privacy_masking(client: AsyncCli
         "purpose": "ID_RECOVERY"
     })
     assert rec_req.status_code == 200
+    assert rec_req.json() == anon_req.json()
+    for number in (test_mobile, unknown_mobile):
+        repeated = await client.post("/api/v1/patients/otp/request", json={"phone_number": number, "purpose": "ID_RECOVERY"})
+        assert repeated.status_code == 429
+
     rec_otp = _mock_provider.sent_history[-1]["_dev_otp"]
 
     # 4. Submit recovery OTP without demographic challenge: must require challenge
@@ -290,8 +302,8 @@ async def test_shared_mobile_family_members_get_distinct_patient_ids(client: Asy
 
     # 3. Both IDs must be unique, permanent, and distinct
     assert pid_a != pid_b
-    assert pid_a.startswith("MC-P-")
-    assert pid_b.startswith("MC-P-")
+    assert re.fullmatch(r"[0-9]{14}", pid_a)
+    assert re.fullmatch(r"[0-9]{14}", pid_b)
     assert PatientIDService.validate_patient_id(pid_a) is True
     assert PatientIDService.validate_patient_id(pid_b) is True
 
@@ -534,7 +546,8 @@ def test_client_ip_anti_spoofing():
 
 def test_transposition_checksum_mathematical_bounds():
     """Demonstrates mathematical detection bounds for adjacent transpositions in Mod-32 checksum."""
-    pid = PatientIDService.generate_permanent_patient_id()
+    pid = LEGACY_CARD
+    assert PatientIDService.validate_patient_id(pid)
     parts = pid.split("-")
     data_chars = list("".join(parts[2:7]))
 

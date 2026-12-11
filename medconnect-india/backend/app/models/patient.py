@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import Optional, List
-from sqlalchemy import String, Boolean, Integer, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy import String, Boolean, Integer, DateTime, ForeignKey, UniqueConstraint, CheckConstraint
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -11,6 +11,13 @@ from app.models.base import Base, TimestampMixin
 class GlobalPatient(Base, TimestampMixin):
     """Global synthetic patient identity holding permanent Patient ID, zero-knowledge public keys and blind indexes."""
     __tablename__ = "global_patients"
+    __table_args__ = (
+        CheckConstraint("aarogen_valid_health_id(permanent_patient_id)", name="ck_global_health_id"),
+        CheckConstraint("legacy_patient_id IS NULL OR (legacy_patient_id LIKE 'MC-P-%' AND permanent_patient_id IS NOT NULL)",
+                        name="ck_global_legacy_card"),
+    )
+
+    legacy_patient_id: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True)
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -22,7 +29,7 @@ class GlobalPatient(Base, TimestampMixin):
         unique=True,
         nullable=True,
         index=True,
-        comment="Permanent unique cryptographic patient health ID (MC-P-...)"
+        comment="Permanent 14-digit AAROGEN Health ID"
     )
     full_name: Mapped[Optional[str]] = mapped_column(
         String(255),

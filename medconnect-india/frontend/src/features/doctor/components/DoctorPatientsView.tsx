@@ -8,7 +8,7 @@ import { EmptyState, ErrorState, LoadingSkeleton, StatusBadge } from "@/componen
 import { Search, Users } from "lucide-react";
 
 export function DoctorPatientsView() {
-  const { patients, isLoading, error, refresh } = useDoctorPortalData();
+  const { patients, isLoading, error, refresh } = useDoctorPortalData({ patients: true });
   const [search, setSearch] = useState("");
   const [scopeFilter, setScopeFilter] = useState("ALL");
 

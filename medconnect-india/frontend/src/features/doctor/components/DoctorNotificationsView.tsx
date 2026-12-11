@@ -7,7 +7,7 @@ import { EmptyState, ErrorState, LoadingSkeleton, StatusBadge, UnavailableBanner
 import { Bell, CheckCheck } from "lucide-react";
 
 export function DoctorNotificationsView() {
-  const { notifications, isLoading, error, refresh } = useDoctorPortalData();
+  const { notifications, isLoading, error, refresh } = useDoctorPortalData({ notifications: true });
   const [filter, setFilter] = useState("ALL");
   const [readIds, setReadIds] = useState<Set<string>>(new Set());
 

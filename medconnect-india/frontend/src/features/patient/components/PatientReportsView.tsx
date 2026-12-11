@@ -18,7 +18,7 @@ import { Download, Eye, FileText, FlaskConical, Search, ShieldAlert, ShieldCheck
 import type { DecryptedViewerState, PatientReportItem } from "../types/patient.types";
 
 export function PatientReportsView() {
-  const { user, reports, isLoading, error, refresh } = usePatientPortalData();
+  const { user, reports, isLoading, error, refresh } = usePatientPortalData({ reports: true });
   const [search, setSearch] = useState("");
   const [labFilter, setLabFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");

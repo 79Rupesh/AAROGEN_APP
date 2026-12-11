@@ -8,7 +8,7 @@ import { ErrorState, LoadingSkeleton, StatusBadge, UnavailableBanner } from "@/c
 import { BadgeCheck, ShieldAlert } from "lucide-react";
 
 export function DoctorVerificationView() {
-  const { overview, isLoading, error, refresh } = useDoctorPortalData();
+  const { overview, isLoading, error, refresh } = useDoctorPortalData({ overview: true });
 
   if (isLoading) return <LoadingSkeleton rows={4} />;
   if (error) return <ErrorState title="Unable to load verification status" message={error} onRetry={refresh} />;

@@ -10,7 +10,7 @@ import { CheckCircle2, FileSignature, ShieldCheck } from "lucide-react";
 import type { LaboratorySummary } from "../types/patient.types";
 
 export function PatientShareRecordsView() {
-  const { user, reports, consents, isLoading, refresh } = usePatientPortalData();
+  const { user, reports, consents, isLoading, refresh } = usePatientPortalData({ reports: true, consents: true });
   const [labs, setLabs] = useState<LaboratorySummary[]>([]);
   const [labsLoading, setLabsLoading] = useState(true);
   const [selectedLabId, setSelectedLabId] = useState("");

@@ -8,7 +8,7 @@ import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { ShieldCheck } from "lucide-react";
 
 export function PatientProfileView() {
-  const { user, card, isLoading } = usePatientPortalData();
+  const { user, card, isLoading } = usePatientPortalData({ card: true });
   const [formState, setFormState] = useState({
     dob: "",
     gender: "",

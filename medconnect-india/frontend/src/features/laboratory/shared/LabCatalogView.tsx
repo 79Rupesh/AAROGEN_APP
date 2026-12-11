@@ -17,7 +17,7 @@ export function LabCatalogView({
   baseHref: string;
   canEdit?: boolean;
 }) {
-  const { activeLab, labId, catalog, isLoading, error, refresh } = useLaboratoryData();
+  const { activeLab, labId, catalog, isLoading, error, refresh } = useLaboratoryData({ catalog: true });
   const [search, setSearch] = useState("");
   const [deptFilter, setDeptFilter] = useState("ALL");
   const [code, setCode] = useState("");

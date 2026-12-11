@@ -10,7 +10,7 @@ import { StatusBadge } from "@/components/ui";
 import { KeyRound, Lock } from "lucide-react";
 
 export function DoctorSettingsView() {
-  const { user, overview, refresh } = useDoctorPortalData();
+  const { user, overview, refresh } = useDoctorPortalData({ overview: true });
   const [resetMsg, setResetMsg] = useState<string | null>(null);
   const [resetErr, setResetErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

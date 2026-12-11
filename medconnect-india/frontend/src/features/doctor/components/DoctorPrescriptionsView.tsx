@@ -26,7 +26,7 @@ const EMPTY_MED: MedicineItem = {
 };
 
 export function DoctorPrescriptionsView() {
-  const { patients, overview } = useDoctorPortalData();
+  const { patients, overview } = useDoctorPortalData({ patients: true, overview: true });
   const [patientId, setPatientId] = useState("");
   const [medicines, setMedicines] = useState<MedicineItem[]>([{ ...EMPTY_MED }]);
   const [advice, setAdvice] = useState("");

@@ -7,9 +7,11 @@ import { DoctorPortalHeader } from "./DoctorPortalHeader";
 import { DoctorVaultPanel } from "./DoctorVaultPanel";
 import { ErrorState, LoadingSkeleton, StatusBadge, UnavailableBanner, UserAvatar } from "@/components/ui";
 import { BadgeCheck, ShieldAlert } from "lucide-react";
+import { useAuth } from "@/lib/auth-context";
 
 export function DoctorProfileView() {
-  const { user, overview, isLoading, error, refresh } = useDoctorPortalData();
+  const { user, overview, isLoading, error, refresh } = useDoctorPortalData({ overview: true });
+  const { retrySession } = useAuth();
   const [nmc, setNmc] = useState("");
   const [specialization, setSpecialization] = useState("");
   const [clinicName, setClinicName] = useState("");
@@ -42,7 +44,7 @@ export function DoctorProfileView() {
         clinic_name: clinicName.trim(),
       });
       setFeedback({ type: "success", text: res.verification_notice });
-      await refresh();
+      await Promise.all([refresh(), retrySession()]);
     } catch (err: unknown) {
       setFeedback({ type: "error", text: err instanceof Error ? err.message : "Failed to save profile." });
     } finally {

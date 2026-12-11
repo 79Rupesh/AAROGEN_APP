@@ -287,10 +287,12 @@ async def get_me(
         patient_public_key=await session.scalar(select(GlobalPatient.patient_public_key).where(
             GlobalPatient.id == current_user.global_patient_id)) if current_user.global_patient_id else None,
         doctor_public_key=await session.scalar(select(DoctorEncryptionKey.public_key_b64).where(
-            DoctorEncryptionKey.user_id == current_user.id, DoctorEncryptionKey.status == "ACTIVE")
+            DoctorEncryptionKey.user_id == current_user.id, DoctorEncryptionKey.status == "ACTIVE",
+            DoctorEncryptionKey.revoked_at.is_(None))
             .order_by(DoctorEncryptionKey.key_version.desc()).limit(1)) if current_user.is_doctor else None,
         is_doctor=current_user.is_doctor,
         is_doctor_verified=current_user.is_doctor_verified,
+        is_phone_verified=current_user.is_phone_verified,
         global_patient_id=current_user.global_patient_id,
         created_at=current_user.created_at,
         memberships=memberships_summary
@@ -386,7 +388,8 @@ async def confirm_password_reset(
 
     stmt = select(User).where(
         User.password_reset_token_hash == token_h,
-        User.password_reset_expires_at > now
+        User.password_reset_expires_at > now,
+        User.is_active.is_(True),
     ).with_for_update()
     res = await session.execute(stmt)
     user = res.scalar_one_or_none()
@@ -403,8 +406,9 @@ async def confirm_password_reset(
     user.failed_login_attempts = 0
     user.locked_until = None
 
-    # Revoke all existing sessions upon password change
+    await record_audit_event(session, event_type="PASSWORD_RESET_COMPLETED", user_id=user.id,
+                             ip_address=client_ip)
+    # Commit the password change and audit together with session revocation.
     await revoke_user_session(session=session, user_id=user.id, ip_address=client_ip)
-    await session.commit()
 
     return {"message": "Password has been successfully updated"}

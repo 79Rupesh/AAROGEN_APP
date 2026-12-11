@@ -8,7 +8,7 @@ import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { ClipboardList } from "lucide-react";
 
 export function DoctorClinicalNotesView() {
-  const { patients, overview } = useDoctorPortalData();
+  const { patients, overview } = useDoctorPortalData({ patients: true, overview: true });
   const [patientId, setPatientId] = useState("");
   const [assessment, setAssessment] = useState("");
   const [advice, setAdvice] = useState("");

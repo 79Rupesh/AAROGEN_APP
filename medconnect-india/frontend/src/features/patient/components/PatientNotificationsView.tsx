@@ -8,7 +8,7 @@ import { Bell, CheckCheck } from "lucide-react";
 import type { PatientNotificationItem } from "../types/patient.types";
 
 export function PatientNotificationsView() {
-  const { reports, history, isLoading, error, refresh } = usePatientPortalData();
+  const { reports, history, isLoading, error, refresh } = usePatientPortalData({ reports: true, history: true });
   const [category, setCategory] = useState<"ALL" | "REPORT" | "CONSENT" | "SECURITY">("ALL");
   const [readIds, setReadIds] = useState<Set<string>>(new Set());
 

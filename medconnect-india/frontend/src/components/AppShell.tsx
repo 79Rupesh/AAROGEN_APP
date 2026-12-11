@@ -82,6 +82,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <Link
                   key={`${group.title}-${item.href}`}
                   href={item.href}
+                  prefetch={false}
                   onClick={onNavigate}
                   className={`flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition-colors min-h-[42px] ${
                     active

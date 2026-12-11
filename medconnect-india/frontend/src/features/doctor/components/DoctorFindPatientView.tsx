@@ -8,7 +8,7 @@ import { StatusBadge, UnavailableBanner } from "@/components/ui";
 import { Search, ShieldCheck } from "lucide-react";
 
 export function DoctorFindPatientView() {
-  const { patients, requests } = useDoctorPortalData();
+  const { patients, requests } = useDoctorPortalData({ patients: true, requests: true });
   const [healthId, setHealthId] = useState("");
   const [searchedId, setSearchedId] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -17,8 +17,8 @@ export function DoctorFindPatientView() {
     e.preventDefault();
     setValidationError(null);
     const normalized = healthId.trim().toUpperCase();
-    if (normalized.length < 10) {
-      setValidationError("Please enter a valid Permanent Patient Health ID (minimum 10 characters).");
+    if (!/^[0-9]{14}$/.test(normalized)) {
+      setValidationError("Enter the 14-digit Health ID printed on the current card.");
       setSearchedId(null);
       return;
     }
@@ -57,7 +57,7 @@ export function DoctorFindPatientView() {
               type="text"
               value={healthId}
               onChange={(e) => setHealthId(e.target.value)}
-              placeholder="e.g. MC-PAT-XXXX-XXXX or ARG-XXXX-XXXX"
+              placeholder="14-digit Health ID"
               className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 font-mono text-sm text-[#172B36]"
             />
           </div>

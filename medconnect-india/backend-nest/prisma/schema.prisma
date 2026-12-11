@@ -1,0 +1,689 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  importFileExtension = "js"
+  moduleFormat        = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model alembic_version {
+  version_num String @id(map: "alembic_version_pkc") @db.VarChar(32)
+}
+
+/// This model contains an expression index which requires additional setup for migrations. Visit https://pris.ly/d/expression-indexes for more info.
+model audit_events {
+  id            String        @id @db.Uuid
+  laboratory_id String?       @db.Uuid
+  user_id       String?       @db.Uuid
+  event_type    String        @db.VarChar(64)
+  ip_address    String?       @db.VarChar(64)
+  user_agent    String?       @db.VarChar(512)
+  details       Json?
+  created_at    DateTime      @default(now()) @db.Timestamptz(6)
+  laboratories  laboratories? @relation(fields: [laboratory_id], references: [id], onUpdate: NoAction)
+  users         users?        @relation(fields: [user_id], references: [id], onUpdate: NoAction)
+
+  @@index([created_at], map: "ix_audit_events_created_at")
+  @@index([event_type], map: "ix_audit_events_event_type")
+  @@index([laboratory_id], map: "ix_audit_events_lab_id")
+  @@index([user_id], map: "ix_audit_events_user_id")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model clinical_entries {
+  id                String         @id @db.Uuid
+  consent_id        String         @db.Uuid
+  kind              String         @db.VarChar(32)
+  encrypted_details Json
+  created_at        DateTime       @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime       @default(now()) @db.Timestamptz(6)
+  consent_grants    consent_grants @relation(fields: [consent_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([consent_id], map: "ix_clinical_entries_consent_id")
+}
+
+model consent_grants {
+  id                                                             String                       @id @db.Uuid
+  global_patient_id                                              String                       @db.Uuid
+  requesting_tenant_id                                           String?                      @db.Uuid
+  disclosing_tenant_id                                           String                       @db.Uuid
+  scope                                                          String                       @default("SINGLE_ORDER") @db.VarChar(32)
+  order_id                                                       String?                      @db.Uuid
+  re_encrypted_key_capsule                                       Json?
+  status                                                         String                       @default("ACTIVE") @db.VarChar(32)
+  expires_at                                                     DateTime                     @db.Timestamptz(6)
+  revoked_at                                                     DateTime?                    @db.Timestamptz(6)
+  created_at                                                     DateTime                     @default(now()) @db.Timestamptz(6)
+  updated_at                                                     DateTime                     @default(now()) @db.Timestamptz(6)
+  requesting_doctor_user_id                                      String?                      @db.Uuid
+  purpose                                                        String?                      @db.VarChar(255)
+  rejected_at                                                    DateTime?                    @db.Timestamptz(6)
+  clinical_access                                                Boolean                      @default(false)
+  clinical_entries                                               clinical_entries[]
+  laboratories_consent_grants_disclosing_tenant_idTolaboratories laboratories                 @relation("consent_grants_disclosing_tenant_idTolaboratories", fields: [disclosing_tenant_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  global_patients                                                global_patients              @relation(fields: [global_patient_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  test_orders                                                    test_orders?                 @relation(fields: [order_id], references: [id], onUpdate: NoAction)
+  users                                                          users?                       @relation(fields: [requesting_doctor_user_id], references: [id], onUpdate: NoAction)
+  laboratories_consent_grants_requesting_tenant_idTolaboratories laboratories?                @relation("consent_grants_requesting_tenant_idTolaboratories", fields: [requesting_tenant_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  doctor_report_key_capsules                                     doctor_report_key_capsules[]
+
+  @@index([requesting_doctor_user_id], map: "ix_consent_grants_doctor_user_id")
+  @@index([global_patient_id], map: "ix_consents_patient")
+  @@index([requesting_tenant_id], map: "ix_consents_req_tenant")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model diagnostic_reports {
+  id                         String                       @id @db.Uuid
+  tenant_id                  String                       @db.Uuid
+  order_id                   String                       @db.Uuid
+  version                    Int                          @default(1)
+  status                     String                       @default("FINAL") @db.VarChar(32)
+  amendment_reason           String?                      @db.VarChar(512)
+  content_sha256             String                       @db.VarChar(64)
+  signature_ed25519          String                       @db.VarChar(256)
+  signer_user_id             String                       @db.Uuid
+  signed_at                  DateTime                     @db.Timestamptz(6)
+  s3_storage_key             String                       @db.VarChar(255)
+  created_at                 DateTime                     @default(now()) @db.Timestamptz(6)
+  updated_at                 DateTime                     @default(now()) @db.Timestamptz(6)
+  encrypted_payload          Json?
+  test_orders                test_orders                  @relation(fields: [order_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users                      users                        @relation(fields: [signer_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  laboratories               laboratories                 @relation(fields: [tenant_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  doctor_report_key_capsules doctor_report_key_capsules[]
+  report_key_capsules        report_key_capsules[]
+
+  @@index([order_id], map: "ix_diagnostic_reports_order")
+  @@index([tenant_id], map: "ix_diagnostic_reports_tenant")
+}
+
+model doctor_encryption_keys {
+  id                         String                       @id @db.Uuid
+  user_id                    String                       @db.Uuid
+  public_key_b64             String                       @db.VarChar(128)
+  key_fingerprint            String                       @db.VarChar(128)
+  key_version                Int                          @default(1)
+  status                     String                       @default("ACTIVE") @db.VarChar(16)
+  revoked_at                 DateTime?                    @db.Timestamptz(6)
+  created_at                 DateTime                     @default(now()) @db.Timestamptz(6)
+  updated_at                 DateTime                     @default(now()) @db.Timestamptz(6)
+  users                      users                        @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  doctor_report_key_capsules doctor_report_key_capsules[]
+
+  @@index([key_fingerprint], map: "ix_doctor_encryption_keys_fingerprint")
+  @@index([status], map: "ix_doctor_encryption_keys_status")
+  @@index([user_id], map: "ix_doctor_encryption_keys_user_id")
+}
+
+model doctor_key_challenges {
+  id                               String    @id @db.Uuid
+  user_id                          String    @db.Uuid
+  public_key_b64                   String    @db.VarChar(128)
+  server_ephemeral_public_b64      String    @db.VarChar(128)
+  server_ephemeral_private_wrapped Json
+  challenge_nonce_b64              String    @db.VarChar(64)
+  expires_at                       DateTime  @db.Timestamptz(6)
+  used_at                          DateTime? @db.Timestamptz(6)
+  created_at                       DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at                       DateTime  @default(now()) @db.Timestamptz(6)
+  users                            users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([user_id], map: "ix_doctor_key_challenges_user_id")
+}
+
+model doctor_report_key_capsules {
+  id                     String                 @id @db.Uuid
+  consent_grant_id       String                 @db.Uuid
+  report_id              String                 @db.Uuid
+  global_patient_id      String                 @db.Uuid
+  doctor_user_id         String                 @db.Uuid
+  doctor_key_id          String                 @db.Uuid
+  doctor_key_version     Int
+  patient_key_version    Int                    @default(1)
+  encrypted_dek          String                 @db.VarChar(512)
+  nonce                  String                 @db.VarChar(64)
+  ephemeral_public_key   String                 @db.VarChar(128)
+  aad_context            String                 @db.VarChar(512)
+  is_revoked             Boolean                @default(false)
+  created_at             DateTime               @default(now()) @db.Timestamptz(6)
+  updated_at             DateTime               @default(now()) @db.Timestamptz(6)
+  consent_grants         consent_grants         @relation(fields: [consent_grant_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  doctor_encryption_keys doctor_encryption_keys @relation(fields: [doctor_key_id], references: [id], onUpdate: NoAction)
+  users                  users                  @relation(fields: [doctor_user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  global_patients        global_patients        @relation(fields: [global_patient_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  diagnostic_reports     diagnostic_reports     @relation(fields: [report_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([consent_grant_id, report_id, doctor_key_id], map: "uq_consent_report_doc_key")
+  @@index([consent_grant_id], map: "ix_doctor_report_key_capsules_consent_id")
+  @@index([doctor_user_id], map: "ix_doctor_report_key_capsules_doctor_id")
+  @@index([is_revoked], map: "ix_doctor_report_key_capsules_is_revoked")
+  @@index([global_patient_id], map: "ix_doctor_report_key_capsules_patient_id")
+  @@index([report_id], map: "ix_doctor_report_key_capsules_report_id")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+model global_patients {
+  id                         String                       @id @db.Uuid
+  blind_index_phone          String?                      @db.VarChar(64)
+  patient_public_key         String?                      @db.VarChar(128)
+  recovery_capsule           Json?
+  created_at                 DateTime                     @default(now()) @db.Timestamptz(6)
+  updated_at                 DateTime                     @default(now()) @db.Timestamptz(6)
+  permanent_patient_id       String?                      @unique(map: "ix_global_patients_permanent_patient_id") @db.VarChar(64)
+  full_name                  String?                      @db.VarChar(255)
+  is_mobile_verified         Boolean                      @default(false)
+  card_issued_at             DateTime?                    @db.Timestamptz(6)
+  card_status                String                       @default("ACTIVE") @db.VarChar(32)
+  birth_year                 Int?
+  legacy_patient_id          String?                      @unique(map: "ix_global_patients_legacy_patient_id") @db.VarChar(64)
+  consent_grants             consent_grants[]
+  doctor_report_key_capsules doctor_report_key_capsules[]
+  lab_patient_records        lab_patient_records[]
+  patient_recovery_events    patient_recovery_events[]
+  users                      users[]
+
+  @@index([blind_index_phone], map: "ix_global_patients_phone")
+}
+
+model ip_rate_limits {
+  ip_address    String   @id @db.VarChar(64)
+  request_count Int      @default(1)
+  window_start  DateTime @default(now()) @db.Timestamptz(6)
+  updated_at    DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([window_start], map: "ix_ip_rate_limits_window_start")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model lab_expenses {
+  id           String       @id @db.Uuid
+  tenant_id    String       @db.Uuid
+  description  String       @db.VarChar(180)
+  amount       Decimal      @db.Decimal(14, 2)
+  spent_on     DateTime     @db.Date
+  recorded_by  String       @db.Uuid
+  created_at   DateTime     @default(now()) @db.Timestamptz(6)
+  users        users        @relation(fields: [recorded_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  laboratories laboratories @relation(fields: [tenant_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([tenant_id, spent_on], map: "lab_expenses_day")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model lab_invoice_voids {
+  id           String       @id @db.Uuid
+  tenant_id    String       @db.Uuid
+  reason       String       @db.VarChar(240)
+  cancelled_by String       @db.Uuid
+  created_at   DateTime     @default(now()) @db.Timestamptz(6)
+  users        users        @relation(fields: [cancelled_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  lab_invoices lab_invoices @relation(fields: [id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  laboratories laboratories @relation(fields: [tenant_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model lab_invoices {
+  id                String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id         String             @db.Uuid
+  order_id          String             @unique @db.Uuid
+  items             Json
+  subtotal          Decimal            @db.Decimal(14, 2)
+  discount          Decimal            @db.Decimal(14, 2)
+  tax               Decimal            @db.Decimal(14, 2)
+  created_at        DateTime           @default(now()) @db.Timestamptz(6)
+  lab_invoice_voids lab_invoice_voids?
+  test_orders       test_orders        @relation(fields: [order_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  laboratories      laboratories       @relation(fields: [tenant_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  lab_payments      lab_payments[]
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model lab_patient_records {
+  id                     String           @id @db.Uuid
+  tenant_id              String           @db.Uuid
+  global_patient_id      String?          @db.Uuid
+  lab_mrn                String           @db.VarChar(64)
+  full_name_encrypted    String           @db.VarChar(512)
+  demographics_encrypted Json?
+  blood_group            String?          @db.VarChar(8)
+  is_active              Boolean          @default(true)
+  created_at             DateTime         @default(now()) @db.Timestamptz(6)
+  updated_at             DateTime         @default(now()) @db.Timestamptz(6)
+  wrapped_dek            Json?
+  global_patients        global_patients? @relation(fields: [global_patient_id], references: [id], onUpdate: NoAction)
+  laboratories           laboratories     @relation(fields: [tenant_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  test_orders            test_orders[]
+
+  @@unique([tenant_id, lab_mrn], map: "uq_tenant_lab_mrn")
+  @@index([lab_mrn], map: "ix_lab_patient_mrn")
+  @@index([tenant_id], map: "ix_lab_patient_tenant_id")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model lab_payments {
+  id           String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id    String       @db.Uuid
+  invoice_id   String       @db.Uuid
+  request_id   String       @db.Uuid
+  mode         String       @db.VarChar(8)
+  amount       Decimal      @db.Decimal(14, 2)
+  received_by  String       @db.Uuid
+  created_at   DateTime     @default(now()) @db.Timestamptz(6)
+  lab_invoices lab_invoices @relation(fields: [invoice_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users        users        @relation(fields: [received_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  laboratories laboratories @relation(fields: [tenant_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([invoice_id, request_id])
+  @@index([tenant_id, created_at], map: "lab_payments_collection")
+}
+
+model laboratories {
+  id                                                               String                     @id @db.Uuid
+  name                                                             String                     @db.VarChar(255)
+  code                                                             String                     @unique(map: "ix_laboratories_code") @db.VarChar(64)
+  license_number                                                   String                     @db.VarChar(128)
+  is_active                                                        Boolean                    @default(true)
+  created_at                                                       DateTime                   @default(now()) @db.Timestamptz(6)
+  updated_at                                                       DateTime                   @default(now()) @db.Timestamptz(6)
+  audit_events                                                     audit_events[]
+  consent_grants_consent_grants_disclosing_tenant_idTolaboratories consent_grants[]           @relation("consent_grants_disclosing_tenant_idTolaboratories")
+  consent_grants_consent_grants_requesting_tenant_idTolaboratories consent_grants[]           @relation("consent_grants_requesting_tenant_idTolaboratories")
+  diagnostic_reports                                               diagnostic_reports[]
+  lab_expenses                                                     lab_expenses[]
+  lab_invoice_voids                                                lab_invoice_voids[]
+  lab_invoices                                                     lab_invoices[]
+  lab_patient_records                                              lab_patient_records[]
+  lab_payments                                                     lab_payments[]
+  laboratory_memberships                                           laboratory_memberships[]
+  laboratory_resources                                             laboratory_resources[]
+  pathologist_signing_keys                                         pathologist_signing_keys[]
+  qc_lots                                                          qc_lots[]
+  qc_runs                                                          qc_runs[]
+  reagent_items                                                    reagent_items[]
+  reagent_lots                                                     reagent_lots[]
+  samples                                                          samples[]
+  test_catalog                                                     test_catalog[]
+  test_orders                                                      test_orders[]
+  test_results                                                     test_results[]
+  user_sessions                                                    user_sessions[]
+}
+
+model laboratory_memberships {
+  id            String       @id @db.Uuid
+  laboratory_id String       @db.Uuid
+  user_id       String       @db.Uuid
+  role          String       @db.VarChar(32)
+  is_active     Boolean      @default(true)
+  created_at    DateTime     @default(now()) @db.Timestamptz(6)
+  updated_at    DateTime     @default(now()) @db.Timestamptz(6)
+  laboratories  laboratories @relation(fields: [laboratory_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users         users        @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([laboratory_id, user_id], map: "uq_lab_user_membership")
+  @@index([laboratory_id], map: "ix_lab_memberships_lab_id")
+  @@index([role], map: "ix_lab_memberships_role")
+  @@index([user_id], map: "ix_lab_memberships_user_id")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model laboratory_resources {
+  id            String       @id @db.Uuid
+  laboratory_id String       @db.Uuid
+  name          String       @db.VarChar(255)
+  resource_type String       @db.VarChar(64)
+  data          Json?
+  created_at    DateTime     @default(now()) @db.Timestamptz(6)
+  updated_at    DateTime     @default(now()) @db.Timestamptz(6)
+  laboratories  laboratories @relation(fields: [laboratory_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([laboratory_id], map: "ix_lab_resources_lab_id")
+  @@index([resource_type], map: "ix_lab_resources_type")
+}
+
+model otp_verifications {
+  id                String    @id @db.Uuid
+  phone_blind_index String    @db.VarChar(64)
+  otp_verifier_hash String    @db.VarChar(64)
+  purpose           String    @db.VarChar(32)
+  attempts          Int       @default(0)
+  max_attempts      Int       @default(5)
+  expires_at        DateTime  @db.Timestamptz(6)
+  resend_after      DateTime  @db.Timestamptz(6)
+  is_verified       Boolean   @default(false)
+  verified_at       DateTime? @db.Timestamptz(6)
+  created_at        DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([expires_at], map: "ix_otp_verifications_expires_at")
+  @@index([phone_blind_index], map: "ix_otp_verifications_phone_blind_index")
+  @@index([purpose], map: "ix_otp_verifications_purpose")
+}
+
+model pathologist_signing_keys {
+  id                                                        String       @id @db.Uuid
+  user_id                                                   String       @db.Uuid
+  laboratory_id                                             String       @db.Uuid
+  public_key_hex                                            String       @db.VarChar(64)
+  key_version                                               Int          @default(1)
+  status                                                    String       @default("ACTIVE") @db.VarChar(16)
+  enrolled_by_user_id                                       String       @db.Uuid
+  revoked_at                                                DateTime?    @db.Timestamptz(6)
+  created_at                                                DateTime     @default(now()) @db.Timestamptz(6)
+  updated_at                                                DateTime     @default(now()) @db.Timestamptz(6)
+  users_pathologist_signing_keys_enrolled_by_user_idTousers users        @relation("pathologist_signing_keys_enrolled_by_user_idTousers", fields: [enrolled_by_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  laboratories                                              laboratories @relation(fields: [laboratory_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users_pathologist_signing_keys_user_idTousers             users        @relation("pathologist_signing_keys_user_idTousers", fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([laboratory_id], map: "ix_pathologist_signing_keys_lab_id")
+  @@index([public_key_hex], map: "ix_pathologist_signing_keys_pub")
+  @@index([status], map: "ix_pathologist_signing_keys_status")
+  @@index([user_id], map: "ix_pathologist_signing_keys_user_id")
+}
+
+model patient_recovery_events {
+  id                String          @id @db.Uuid
+  global_patient_id String          @db.Uuid
+  event_type        String          @db.VarChar(64)
+  ip_address        String?         @db.VarChar(64)
+  user_agent        String?         @db.VarChar(255)
+  status            String          @default("SUCCESS") @db.VarChar(32)
+  created_at        DateTime        @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime        @default(now()) @db.Timestamptz(6)
+  global_patients   global_patients @relation(fields: [global_patient_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([global_patient_id], map: "ix_patient_recovery_events_global_patient_id")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model qc_lots {
+  id              String       @id @db.Uuid
+  tenant_id       String       @db.Uuid
+  analyzer_serial String       @db.VarChar(64)
+  parameter_code  String       @db.VarChar(32)
+  control_level   String       @db.VarChar(16)
+  lot_number      String       @db.VarChar(64)
+  target_mean     Float
+  target_sd       Float
+  unit            String       @db.VarChar(32)
+  is_active       Boolean      @default(true)
+  created_at      DateTime     @default(now()) @db.Timestamptz(6)
+  laboratories    laboratories @relation(fields: [tenant_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  qc_runs         qc_runs[]
+
+  @@index([analyzer_serial], map: "ix_qc_lots_analyzer")
+  @@index([parameter_code], map: "ix_qc_lots_param_code")
+  @@index([tenant_id], map: "ix_qc_lots_tenant_id")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model qc_runs {
+  id             String       @id @db.Uuid
+  tenant_id      String       @db.Uuid
+  qc_lot_id      String       @db.Uuid
+  observed_value Float
+  z_score        Float
+  status         String       @db.VarChar(32)
+  violated_rules String       @default("")
+  operator_notes String?
+  run_timestamp  DateTime     @default(now()) @db.Timestamptz(6)
+  qc_lots        qc_lots      @relation(fields: [qc_lot_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  laboratories   laboratories @relation(fields: [tenant_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([qc_lot_id], map: "ix_qc_runs_qc_lot_id")
+  @@index([tenant_id], map: "ix_qc_runs_tenant_id")
+  @@index([run_timestamp], map: "ix_qc_runs_timestamp")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model reagent_items {
+  id                String         @id @db.Uuid
+  tenant_id         String         @db.Uuid
+  catalog_number    String         @db.VarChar(64)
+  name              String         @db.VarChar(255)
+  department        String         @db.VarChar(64)
+  unit              String         @db.VarChar(32)
+  minimum_threshold Decimal        @default(10.00) @db.Decimal(10, 2)
+  current_stock     Decimal        @default(0.00) @db.Decimal(10, 2)
+  created_at        DateTime       @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime       @default(now()) @db.Timestamptz(6)
+  laboratories      laboratories   @relation(fields: [tenant_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  reagent_lots      reagent_lots[]
+
+  @@unique([tenant_id, catalog_number], map: "uq_tenant_reagent_cat")
+  @@index([tenant_id], map: "ix_reagents_tenant")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model reagent_lots {
+  id                 String        @id @db.Uuid
+  tenant_id          String        @db.Uuid
+  reagent_item_id    String        @db.Uuid
+  lot_number         String        @db.VarChar(64)
+  expiry_date        DateTime      @db.Date
+  quantity_received  Decimal       @db.Decimal(10, 2)
+  quantity_remaining Decimal       @db.Decimal(10, 2)
+  is_active          Boolean       @default(true)
+  created_at         DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime      @default(now()) @db.Timestamptz(6)
+  reagent_items      reagent_items @relation(fields: [reagent_item_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  laboratories       laboratories  @relation(fields: [tenant_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([tenant_id, reagent_item_id, lot_number], map: "uq_tenant_reagent_lot")
+  @@index([expiry_date], map: "ix_reagent_lots_expiry")
+  @@index([tenant_id], map: "ix_reagent_lots_tenant")
+}
+
+model refresh_tokens {
+  id           String   @id @db.Uuid
+  user_id      String   @db.Uuid
+  token_family String   @db.Uuid
+  token_hash   String   @unique(map: "ix_refresh_tokens_token_hash") @db.VarChar(64)
+  is_revoked   Boolean  @default(false)
+  expires_at   DateTime @db.Timestamptz(6)
+  created_at   DateTime @default(now()) @db.Timestamptz(6)
+  users        users    @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([token_family], map: "ix_refresh_tokens_family")
+  @@index([user_id], map: "ix_refresh_tokens_user_id")
+}
+
+model report_key_capsules {
+  id                   String             @id @db.Uuid
+  report_id            String             @db.Uuid
+  recipient_type       String             @db.VarChar(32)
+  encrypted_dek        String             @db.VarChar(512)
+  nonce                String             @db.VarChar(64)
+  ephemeral_public_key String             @db.VarChar(128)
+  created_at           DateTime           @default(now()) @db.Timestamptz(6)
+  updated_at           DateTime           @default(now()) @db.Timestamptz(6)
+  diagnostic_reports   diagnostic_reports @relation(fields: [report_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([report_id], map: "ix_report_capsules_report")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model samples {
+  id                 String         @id @db.Uuid
+  tenant_id          String         @db.Uuid
+  order_id           String         @db.Uuid
+  barcode            String         @db.VarChar(64)
+  specimen_type      String         @db.VarChar(32)
+  status             String         @default("ORDERED") @db.VarChar(32)
+  rejection_reason   String?        @db.VarChar(255)
+  collected_at       DateTime?      @db.Timestamptz(6)
+  collected_by_id    String?        @db.Uuid
+  created_at         DateTime       @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime       @default(now()) @db.Timestamptz(6)
+  replaces_sample_id String?        @unique @db.Uuid
+  users              users?         @relation(fields: [collected_by_id], references: [id], onUpdate: NoAction)
+  test_orders        test_orders    @relation(fields: [order_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  samples            samples?       @relation("samplesTosamples", fields: [replaces_sample_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  other_samples      samples?       @relation("samplesTosamples")
+  laboratories       laboratories   @relation(fields: [tenant_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  test_results       test_results[]
+
+  @@unique([tenant_id, barcode], map: "uq_tenant_sample_barcode")
+  @@index([barcode], map: "ix_samples_barcode")
+  @@index([order_id], map: "ix_samples_order")
+  @@index([tenant_id], map: "ix_samples_tenant")
+}
+
+model system_metadata {
+  key        String   @id @db.VarChar(64)
+  value      String   @db.VarChar(256)
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model test_catalog {
+  id               String       @id @db.Uuid
+  tenant_id        String       @db.Uuid
+  code             String       @db.VarChar(32)
+  name             String       @db.VarChar(255)
+  department       String       @db.VarChar(64)
+  specimen_type    String       @db.VarChar(32)
+  reference_ranges Json
+  price            Decimal      @default(0.00) @db.Decimal(10, 2)
+  is_active        Boolean      @default(true)
+  created_at       DateTime     @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime     @default(now()) @db.Timestamptz(6)
+  component_codes  Json?
+  laboratories     laboratories @relation(fields: [tenant_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([tenant_id, code], map: "uq_tenant_test_code")
+  @@index([code], map: "ix_test_catalog_code")
+  @@index([tenant_id], map: "ix_test_catalog_tenant")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model test_orders {
+  id                       String               @id @db.Uuid
+  tenant_id                String               @db.Uuid
+  lab_patient_record_id    String               @db.Uuid
+  order_number             String               @db.VarChar(64)
+  referring_doctor         String?              @db.VarChar(128)
+  clinical_notes_encrypted String?              @db.VarChar(1024)
+  status                   String               @default("PENDING") @db.VarChar(32)
+  created_at               DateTime             @default(now()) @db.Timestamptz(6)
+  updated_at               DateTime             @default(now()) @db.Timestamptz(6)
+  booked_items             Json?
+  consent_grants           consent_grants[]
+  diagnostic_reports       diagnostic_reports[]
+  lab_invoices             lab_invoices?
+  samples                  samples[]
+  lab_patient_records      lab_patient_records  @relation(fields: [lab_patient_record_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  laboratories             laboratories         @relation(fields: [tenant_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  test_results             test_results[]
+
+  @@unique([tenant_id, order_number], map: "uq_tenant_order_number")
+  @@index([lab_patient_record_id], map: "ix_test_orders_patient")
+  @@index([status], map: "ix_test_orders_status")
+  @@index([tenant_id], map: "ix_test_orders_tenant")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model test_results {
+  id                                       String       @id @db.Uuid
+  tenant_id                                String       @db.Uuid
+  order_id                                 String       @db.Uuid
+  sample_id                                String?      @db.Uuid
+  parameter_code                           String       @db.VarChar(32)
+  parameter_name                           String       @db.VarChar(128)
+  raw_machine_value                        String?      @db.VarChar(64)
+  clinical_value                           String       @db.VarChar(64)
+  numeric_value                            Decimal?     @db.Decimal(12, 4)
+  unit                                     String?      @db.VarChar(32)
+  flag                                     String       @default("NORMAL") @db.VarChar(32)
+  status                                   String       @default("RAW_MACHINE_UNVERIFIED") @db.VarChar(32)
+  technician_id                            String?      @db.Uuid
+  verified_by_id                           String?      @db.Uuid
+  verified_at                              DateTime?    @db.Timestamptz(6)
+  delta_flag                               Boolean      @default(false)
+  delta_change_percent                     Decimal?     @db.Decimal(6, 2)
+  created_at                               DateTime     @default(now()) @db.Timestamptz(6)
+  updated_at                               DateTime     @default(now()) @db.Timestamptz(6)
+  entry_remark                             String?      @db.VarChar(500)
+  profile_code                             String?      @db.VarChar(32)
+  applied_range                            Json?
+  test_orders                              test_orders  @relation(fields: [order_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  samples                                  samples?     @relation(fields: [sample_id], references: [id], onUpdate: NoAction)
+  users_test_results_technician_idTousers  users?       @relation("test_results_technician_idTousers", fields: [technician_id], references: [id], onUpdate: NoAction)
+  laboratories                             laboratories @relation(fields: [tenant_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users_test_results_verified_by_idTousers users?       @relation("test_results_verified_by_idTousers", fields: [verified_by_id], references: [id], onUpdate: NoAction)
+
+  @@index([order_id], map: "ix_test_results_order")
+  @@index([status], map: "ix_test_results_status")
+  @@index([tenant_id], map: "ix_test_results_tenant")
+}
+
+model user_sessions {
+  id                   String        @id @db.Uuid
+  user_id              String        @db.Uuid
+  active_laboratory_id String?       @db.Uuid
+  session_token_hash   String        @unique(map: "ix_user_sessions_token_hash") @db.VarChar(64)
+  user_agent           String?       @db.VarChar(512)
+  ip_address           String?       @db.VarChar(64)
+  is_revoked           Boolean       @default(false)
+  expires_at           DateTime      @db.Timestamptz(6)
+  created_at           DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at           DateTime      @default(now()) @db.Timestamptz(6)
+  laboratories         laboratories? @relation(fields: [active_laboratory_id], references: [id], onUpdate: NoAction)
+  users                users         @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([user_id], map: "ix_user_sessions_user_id")
+}
+
+model users {
+  id                                                                           String                       @id @db.Uuid
+  email                                                                        String                       @unique(map: "ix_users_email") @db.VarChar(255)
+  password_hash                                                                String                       @db.VarChar(255)
+  full_name                                                                    String                       @db.VarChar(255)
+  phone_number                                                                 String?                      @db.VarChar(32)
+  is_active                                                                    Boolean                      @default(true)
+  is_platform_admin                                                            Boolean                      @default(false)
+  failed_login_attempts                                                        Int                          @default(0)
+  locked_until                                                                 DateTime?                    @db.Timestamptz(6)
+  password_reset_token_hash                                                    String?                      @db.VarChar(64)
+  password_reset_expires_at                                                    DateTime?                    @db.Timestamptz(6)
+  created_at                                                                   DateTime                     @default(now()) @db.Timestamptz(6)
+  updated_at                                                                   DateTime                     @default(now()) @db.Timestamptz(6)
+  is_phone_verified                                                            Boolean                      @default(false)
+  global_patient_id                                                            String?                      @db.Uuid
+  ed25519_public_key_hex                                                       String?                      @db.VarChar(64)
+  is_doctor                                                                    Boolean                      @default(false)
+  is_doctor_verified                                                           Boolean                      @default(false)
+  doctor_nmc_number                                                            String?                      @db.VarChar(64)
+  doctor_specialization                                                        String?                      @db.VarChar(128)
+  doctor_clinic_name                                                           String?                      @db.VarChar(255)
+  account_type                                                                 String                       @default("PATIENT") @db.VarChar(16)
+  profile_encrypted                                                            Json?
+  audit_events                                                                 audit_events[]
+  consent_grants                                                               consent_grants[]
+  diagnostic_reports                                                           diagnostic_reports[]
+  doctor_encryption_keys                                                       doctor_encryption_keys[]
+  doctor_key_challenges                                                        doctor_key_challenges[]
+  doctor_report_key_capsules                                                   doctor_report_key_capsules[]
+  lab_expenses                                                                 lab_expenses[]
+  lab_invoice_voids                                                            lab_invoice_voids[]
+  lab_payments                                                                 lab_payments[]
+  laboratory_memberships                                                       laboratory_memberships[]
+  pathologist_signing_keys_pathologist_signing_keys_enrolled_by_user_idTousers pathologist_signing_keys[]   @relation("pathologist_signing_keys_enrolled_by_user_idTousers")
+  pathologist_signing_keys_pathologist_signing_keys_user_idTousers             pathologist_signing_keys[]   @relation("pathologist_signing_keys_user_idTousers")
+  refresh_tokens                                                               refresh_tokens[]
+  samples                                                                      samples[]
+  test_results_test_results_technician_idTousers                               test_results[]               @relation("test_results_technician_idTousers")
+  test_results_test_results_verified_by_idTousers                              test_results[]               @relation("test_results_verified_by_idTousers")
+  user_sessions                                                                user_sessions[]
+  global_patients                                                              global_patients?             @relation(fields: [global_patient_id], references: [id], onUpdate: NoAction)
+
+  @@index([global_patient_id], map: "ix_users_global_patient_id")
+  @@index([password_reset_token_hash], map: "ix_users_password_reset_token_hash")
+}

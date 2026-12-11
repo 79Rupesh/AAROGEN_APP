@@ -8,7 +8,7 @@ import { EmptyState, ErrorState, LoadingSkeleton, StatusBadge } from "@/componen
 import { ShieldCheck, Stethoscope } from "lucide-react";
 
 export function PatientDoctorsView() {
-  const { consents, isLoading, error, refresh } = usePatientPortalData();
+  const { consents, isLoading, error, refresh } = usePatientPortalData({ consents: true });
   const [statusFilter, setStatusFilter] = useState("ALL");
 
   const doctorRelationships = useMemo(() => {

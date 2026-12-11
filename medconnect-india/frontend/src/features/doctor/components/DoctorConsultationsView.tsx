@@ -8,7 +8,7 @@ import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { Stethoscope } from "lucide-react";
 
 export function DoctorConsultationsView() {
-  const { patients, overview } = useDoctorPortalData();
+  const { patients, overview } = useDoctorPortalData({ patients: true, overview: true });
   const [selectedPatient, setSelectedPatient] = useState("");
   const [complaint, setComplaint] = useState("");
   const [findings, setFindings] = useState("");

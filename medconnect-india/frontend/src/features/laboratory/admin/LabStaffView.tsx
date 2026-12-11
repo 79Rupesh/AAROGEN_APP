@@ -8,7 +8,7 @@ import { LabModuleHeader } from "../shared/LabModuleHeader";
 import { DataTable, EmptyState, ErrorState, LoadingSkeleton, StatusBadge } from "@/components/ui";
 
 export function LabStaffView() {
-  const { activeLab, members, isLoading, error, refresh } = useLaboratoryData();
+  const { activeLab, members, isLoading, error, refresh } = useLaboratoryData({ members: true });
   const [email, setEmail] = useState("");
   const [role, setRole] = useState("RECEPTIONIST");
   const [message, setMessage] = useState("");

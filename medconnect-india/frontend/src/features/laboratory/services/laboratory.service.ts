@@ -15,42 +15,22 @@ export interface LaboratoryMetrics {
   reagentsCount: number | null;
   resourcesCount: number | null;
   qcLotsCount: number | null;
-}
-
-async function count(response: Response): Promise<number | null> {
-  if (!response.ok) return null;
-  const data: unknown = await response.json();
-  return Array.isArray(data) ? data.length : null;
-}
-
-async function parseError(res: Response, fallback: string): Promise<string> {
-  try {
-    const data = await res.json();
-    if (typeof data?.detail === "string" && data.detail.trim()) return data.detail;
-  } catch {
-    // ignore
-  }
-  return fallback;
+  activeMembersCount?: number;
 }
 
 /** Loads only live tenant-scoped counts; unavailable APIs remain null, never mocked. */
 export async function getLaboratoryMetrics(laboratoryId: string): Promise<LaboratoryMetrics> {
-  const [patients, catalog, reagents, resources, qcLots] = await Promise.all([
-    apiFetch(endpoints.laboratories.patients(laboratoryId)),
-    apiFetch(endpoints.laboratories.catalog(laboratoryId)),
-    apiFetch(endpoints.laboratories.reagents(laboratoryId)),
-    apiFetch(endpoints.laboratories.resources(laboratoryId)),
-    apiFetch(endpoints.laboratories.qcLots(laboratoryId)),
-  ]);
-
-  const [patientsCount, catalogCount, reagentsCount, resourcesCount, qcLotsCount] = await Promise.all([
-    count(patients),
-    count(catalog),
-    count(reagents),
-    count(resources),
-    count(qcLots),
-  ]);
-  return { patientsCount, catalogCount, reagentsCount, resourcesCount, qcLotsCount };
+  const response = await apiFetch("/laboratories/" + laboratoryId + "/dashboard-summary");
+  if (!response.ok) throw new Error(await getApiErrorMessage(response));
+  const counts = await response.json();
+  return {
+    patientsCount: counts.patients ?? null,
+    catalogCount: counts.catalog ?? null,
+    reagentsCount: counts.reagents ?? null,
+    resourcesCount: counts.resources ?? null,
+    qcLotsCount: counts.qc_lots ?? null,
+    activeMembersCount: counts.active_members,
+  };
 }
 
 export const laboratoryService = {

@@ -1,8 +1,13 @@
 import { test, expect, request as playwrightRequest } from "@playwright/test";
 
-const API_BASE = `${process.env.E2E_BASE_URL || "http://127.0.0.1:3000"}/api/v1`;
+const API_BASE = `${process.env.E2E_BASE_URL || "http://127.0.0.1:58012"}/api/v1`;
 
 test.describe("MedConnect India — End-to-End Security & Clinical Workflows (A-L)", () => {
+  test.beforeAll(async ({ request }) => {
+    const response = await request.get(API_BASE + "/health");
+    expect(response.ok()).toBe(true);
+    expect(await response.json()).toMatchObject({ environment: "testing", database_connected: true });
+  });
   test("Browser Auth uses HttpOnly cookies + CSRF with zero localStorage JWTs", async ({ page, context }) => {
     const uid = Math.random().toString(36).slice(2, 8);
     const email = `e2e_auth_${uid}@example.com`;
@@ -43,6 +48,26 @@ test.describe("MedConnect India — End-to-End Security & Clinical Workflows (A-
     // Reload page -> session persists via HttpOnly cookie
     await page.reload();
     await expect(page.locator("h1")).toContainText("Welcome back");
+
+    const requests = new Set<string>();
+    page.on("request", req => requests.add(new URL(req.url()).pathname));
+    await page.goto("/patient/profile");
+    await expect(page.locator("h1")).toContainText("My Profile");
+    await expect(page.getByRole("button", { name: "Save profile" })).toBeEnabled();
+    expect(requests.has("/api/v1/patients/me/profile")).toBe(true);
+    expect(requests.has("/api/v1/patients/me/reports")).toBe(false);
+    expect(requests.has("/api/v1/consent/me/history")).toBe(false);
+
+    await page.goto("/patient/health-id");
+    const publicId = page.locator("code").filter({ hasText: /^[0-9]{14}$/ });
+    await expect(publicId).toBeVisible();
+    const issued = await publicId.innerText();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await expect(publicId).toHaveText(issued);
+    const card = await page.request.get(API_BASE + "/patients/card");
+    expect(card.ok()).toBe(true);
+    expect(await card.json()).toMatchObject({ permanent_patient_id: issued, qr_payload: { pid: issued } });
 
     await api.dispose();
   });

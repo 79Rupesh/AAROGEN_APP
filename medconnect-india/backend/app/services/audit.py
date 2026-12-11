@@ -22,8 +22,14 @@ async def record_audit_event(
         for k, v in details.items():
             if k.lower() in {"password", "token", "secret", "private_key", "access_token", "refresh_token"}:
                 sanitized_details[k] = "[REDACTED]"
+            elif isinstance(v, uuid.UUID):
+                sanitized_details[k] = str(v)
             elif isinstance(v, str):
-                sanitized_details[k] = redact_sensitive_text(v)
+                try:
+                    parsed = uuid.UUID(v)
+                    sanitized_details[k] = v if str(parsed) == v.lower() else redact_sensitive_text(v)
+                except ValueError:
+                    sanitized_details[k] = redact_sensitive_text(v)
             else:
                 sanitized_details[k] = v
 

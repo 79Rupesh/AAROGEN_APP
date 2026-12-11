@@ -26,3 +26,16 @@ async def test_health_check_endpoint(client: AsyncClient):
     assert "timestamp" in data
     assert response.headers.get("X-Request-ID") is not None
     assert response.headers.get("X-Response-Time-Ms") is not None
+
+
+@pytest.mark.asyncio
+async def test_health_check_marks_unavailable_database_unready(client: AsyncClient, monkeypatch):
+    from app.api.v1 import health
+
+    async def disconnected():
+        return False
+
+    monkeypatch.setattr(health, "check_db_health", disconnected)
+    response = await client.get("/api/v1/health")
+    assert response.status_code == 503
+    assert response.json()["database_connected"] is False

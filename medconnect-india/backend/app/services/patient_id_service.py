@@ -1,28 +1,16 @@
-"""MedConnect India — Permanent Patient Health ID Service.
-
-Provides cryptographically secure, permanent, globally unique Patient ID generation
-derived from 17 bytes (136 bits) of CSPRNG randomness, encoded into 26 Crockford Base32
-characters (130 bits entropy >= 128 bits requirement), with Modulo-32 weighted checksum.
-
-Mathematical Properties:
-1. Entropy:
-   - Source: `secrets.token_bytes(17)` provides 136 bits of cryptographically secure pseudo-randomness.
-   - Slicing: 26 characters in Crockford Base32 (32 = 2^5) represent exactly 130 bits (26 * 5 = 130 bits).
-   - Uniformity & Unbiasedness: 2^136 = 2^6 * 2^130 = 64 * 32^26. Because 2^136 is an exact integer multiple
-     of 2^130, each 130-bit value corresponds to exactly 64 values in the 136-bit space.
-     Therefore, extracting the 130-bit integer from 17 bytes has ZERO modulo bias.
-2. Checksum Algorithm:
-   - Modulo-32 weighted sum using odd weights coprime to 32: gcd(w_i, 32) = 1.
-   - Single-Character Substitution: 100% detection rate. Any single-character alteration
-     produces Delta = (v' - v) * w_i != 0 (mod 32) since gcd(w_i, 32) = 1 and 0 < |v' - v| < 32.
-   - Adjacent Transposition: 96.77% detection rate (960 out of 992 distinct adjacent pairs).
-     Fails only when |v_{i+1} - v_i| = 16, where Delta = 2 * (v_{i+1} - v_i) = 32 = 0 (mod 32).
-   - Security Limitation: The checksum is an error-detecting code for manual transcription errors,
-     NOT a cryptographic authentication tag or MAC.
-"""
+"""AAROGEN card issuance and printed legacy card validation."""
 
 import re
 import secrets
+
+from fastapi import HTTPException
+from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.audit import AuditEvent
+from app.models.patient import GlobalPatient
+from app.services import health_id_v1
 
 # Crockford / Base32 unambiguous alphabet (32 characters, 5 bits per character)
 # Omits 0, 1, I, O to eliminate manual transcription and visual confusion errors.
@@ -57,40 +45,37 @@ def compute_checksum(data_chars: str) -> str:
 class PatientIDService:
     """Service for generating, validating, and formatting permanent MedConnect Patient IDs."""
 
-    PREFIX = "MC-P"
+    generate_permanent_patient_id = staticmethod(health_id_v1.generate)
+
+    @staticmethod
+    def matches_reference(value: str):
+        reference = value.strip().upper()
+        return or_(GlobalPatient.permanent_patient_id == reference,
+                   GlobalPatient.legacy_patient_id == reference)
 
     @classmethod
-    def generate_permanent_patient_id(cls) -> str:
-        """Generates a permanent Patient ID containing 130 bits of cryptographic entropy.
+    async def issue(cls, patient: GlobalPatient, session: AsyncSession, *, user_id=None) -> str:
+        """Allocate once under a row lock and retry only the public ID unique index."""
+        await session.flush()
+        await session.refresh(patient, ["permanent_patient_id"], with_for_update=True)
+        if patient.permanent_patient_id:
+            return patient.permanent_patient_id
 
-        Derived from 17 bytes (136 bits) of CSPRNG randomness from secrets.token_bytes(17).
-        Unbiased 130-bit projection into 26 Crockford Base32 characters.
+        for _ in range(8):
+            try:
+                async with session.begin_nested():
+                    patient.permanent_patient_id = cls.generate_permanent_patient_id()
+                    await session.flush()
+                break
+            except IntegrityError as exc:
+                if getattr(exc.orig.diag, "constraint_name", None) != "ix_global_patients_permanent_patient_id":
+                    raise
+        else:
+            raise HTTPException(503, "A Health ID could not be allocated. Please try again.")
 
-        Returns:
-            Formatted string: e.g. MC-P-7K9AB-3D2EF-8X4GH-1J5KL-9M2NPQ-R
-        """
-        # 1. Generate 17 bytes (136 bits) from OS CSPRNG
-        raw_bytes = secrets.token_bytes(17)
-
-        # 2. Extract 130 bits with zero modulo bias: 2^136 = 64 * 2^130
-        rand_int = int.from_bytes(raw_bytes, "big") & ((1 << 130) - 1)
-
-        # 3. Project into 26 Crockford Base32 characters (5 bits each: 26 * 5 = 130 bits)
-        chars = []
-        for _ in range(26):
-            chars.append(CROCKFORD_ALPHABET[rand_int & 0x1F])
-            rand_int >>= 5
-
-        data_string = "".join(chars)
-        checksum_char = compute_checksum(data_string)
-
-        part1 = data_string[0:5]
-        part2 = data_string[5:10]
-        part3 = data_string[10:15]
-        part4 = data_string[15:20]
-        part5 = data_string[20:26]  # 6 chars
-
-        return f"{cls.PREFIX}-{part1}-{part2}-{part3}-{part4}-{part5}-{checksum_char}"
+        session.add(AuditEvent(user_id=user_id, event_type="HEALTH_ID_ISSUED",
+                               details={"global_patient_id": str(patient.id)}))
+        return patient.permanent_patient_id
 
     @classmethod
     def validate_patient_id(cls, patient_id: str) -> bool:
@@ -103,7 +88,9 @@ class PatientIDService:
             return False
 
         clean_id = patient_id.strip().upper()
-        if not PATIENT_ID_REGEX.match(clean_id):
+        if health_id_v1.valid(clean_id):
+            return True
+        if not PATIENT_ID_REGEX.fullmatch(clean_id):
             return False
 
         parts = clean_id.split("-")

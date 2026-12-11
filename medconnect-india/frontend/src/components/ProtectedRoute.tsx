@@ -19,7 +19,7 @@ export function ProtectedRoute({ children, requiredRole }: ProtectedRouteProps) 
     }
   }, [user, isLoading, authError, router]);
 
-  if (isLoading) {
+  if (isLoading && !user) {
     return (
       <div className="min-h-[50vh] flex items-center justify-center">
         <div className="flex items-center space-x-3 text-slate-500">

@@ -10,10 +10,13 @@ import re
 import secrets
 import time
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
-from typing import Optional, Tuple, Dict, List
+from enum import Enum
+from math import ceil
+from typing import Awaitable, Callable, Optional, Dict, List
 from collections import defaultdict
-from sqlalchemy import select, and_, update, text
+from sqlalchemy import select, and_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -25,6 +28,23 @@ from app.core.crypto import compute_blind_index
 _ip_request_timestamps: Dict[str, List[float]] = defaultdict(list)
 IP_RATE_LIMIT_WINDOW = 60.0  # seconds
 IP_MAX_REQUESTS_PER_WINDOW = 10
+
+
+class OTPFailure(str, Enum):
+    INVALID = "OTP_INVALID"
+    EXPIRED = "OTP_EXPIRED"
+    ATTEMPTS = "OTP_ATTEMPTS"
+    COOLDOWN = "OTP_COOLDOWN"
+    THROTTLED = "OTP_THROTTLED"
+    UNAVAILABLE = "OTP_UNAVAILABLE"
+    DELIVERY = "OTP_DELIVERY_UNCONFIRMED"
+
+
+@dataclass(frozen=True)
+class OTPResult:
+    message: str
+    failure: OTPFailure | None = None
+    retry_after: int | None = None
 
 
 def normalize_indian_mobile(phone: str) -> str:
@@ -104,46 +124,33 @@ class TwilioSMSProvider(BaseSMSProvider):
             logger.error("Twilio credentials or sender number not configured; cannot dispatch live SMS.")
             return False
 
-        import asyncio
         import httpx
         norm_dest = normalize_indian_mobile(phone_number)
         url = f"https://api.twilio.com/2010-04-01/Accounts/{settings.TWILIO_ACCOUNT_SID}/Messages.json"
         body = f"Your MedConnect India verification code for {purpose} is {otp_code}. Valid for {settings.OTP_EXPIRY_SECONDS // 60} minutes. Do not share this code."
 
-        for attempt in range(2):
-            try:
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    resp = await client.post(
-                        url,
-                        auth=(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN),
-                        data={
-                            "To": norm_dest,
-                            "From": settings.TWILIO_FROM_NUMBER,
-                            "Body": body,
-                        },
-                    )
-                if resp.status_code in (200, 201):
-                    data = resp.json()
-                    if not data.get("sid"):
-                        logger.error("Twilio API response missing message SID")
-                        return False
-                    logger.info("Twilio SMS dispatched successfully (sid_prefix=%s)", str(data["sid"])[:6])
-                    return True
-                if resp.status_code >= 500 and attempt == 0:
-                    await asyncio.sleep(0.5)
-                    continue
-                logger.error("Twilio API returned non-success status=%d", resp.status_code)
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(
+                    url,
+                    auth=(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN),
+                    data={"To": norm_dest, "From": settings.TWILIO_FROM_NUMBER, "Body": body},
+                )
+            if resp.status_code not in (200, 201):
+                logger.warning("Twilio SMS request returned status=%d", resp.status_code)
                 return False
-            except (httpx.TimeoutException, httpx.TransportError) as exc:
-                if attempt == 0:
-                    await asyncio.sleep(0.5)
-                    continue
-                logger.error("Twilio SMS dispatch failed after retry: %s", type(exc).__name__)
+            payload = resp.json()
+            if not isinstance(payload, dict) or not payload.get("sid") or payload.get("status") in {
+                "failed", "undelivered", "canceled"
+            }:
+                logger.warning("Twilio SMS acceptance could not be confirmed")
                 return False
-            except Exception as exc:
-                logger.error("Twilio SMS dispatch failed: %s", type(exc).__name__)
-                return False
-        return False
+            logger.info("Twilio accepted the SMS request")
+            return True
+        except (httpx.HTTPError, ValueError):
+            # A timed-out provider call may already have been accepted.
+            logger.warning("Twilio SMS acceptance could not be confirmed")
+            return False
 
 
 # Provider instance
@@ -175,19 +182,28 @@ class OTPService:
         pepper = settings.OTP_PEPPER.encode("utf-8")
         return hmac.new(pepper, message, hashlib.sha256).hexdigest()
 
+    @staticmethod
+    async def dispatch(phone: str, code: str, purpose: str) -> bool:
+        try:
+            accepted = await get_sms_provider().send_otp(phone, code, purpose)
+        except Exception:
+            accepted = False
+        if not accepted:
+            logger.warning("OTP provider acceptance unconfirmed for purpose=%s", purpose)
+        return accepted
+
     @classmethod
     async def request_otp(
         cls,
         phone_number: str,
         purpose: str,
         session: AsyncSession,
-        client_ip: Optional[str] = None
-    ) -> Tuple[bool, str]:
-        """Issues a new 6-digit cryptographic OTP, enforces cooldown, and dispatches via provider.
-
-        Returns:
-            Tuple[bool, str]: (Success, User-friendly message)
-        """
+        client_ip: Optional[str] = None,
+        *,
+        deliver: bool = True,
+        defer: Callable[[Callable[[str, str, str], Awaitable[bool]], str, str, str], None] | None = None,
+    ) -> OTPResult:
+        """Persist the challenge and cooldown before asking the configured provider."""
         from app.models.patient import OTPVerification
 
         # 0. Distributed cross-worker IP rate limiting to prevent SMS flooding and toll fraud
@@ -216,26 +232,32 @@ class OTPService:
                 """)
                 rate_res = await session.execute(rate_stmt, {"ip": client_ip, "now": now_dt, "cutoff": cutoff_dt})
                 row = rate_res.fetchone()
+                await session.commit()
                 if row and row[0] > effective_max:
-                    logger.warning("Distributed rate limit exceeded for client IP: %s (count=%d)", client_ip, row[0])
-                    return False, "Too many OTP requests from this network. Please wait a minute before retrying."
-            except Exception as ex:
-                logger.error("Distributed database rate limit error: %s", ex)
+                    return OTPResult("Too many OTP requests. Please wait before retrying.",
+                                     OTPFailure.THROTTLED, int(IP_RATE_LIMIT_WINDOW))
+            except Exception:
+                await session.rollback()
+                logger.error("Distributed OTP rate limiter unavailable")
                 # In production, fail closed to prevent toll fraud and SMS bombing during database degradation
-                if settings.ENVIRONMENT.lower() == "production":
-                    logger.critical("Failing closed on database rate limit failure in production.")
-                    return False, "Rate limiter service unavailable. Please retry in a few moments."
+                if settings.ENVIRONMENT.lower() in {"production", "staging"}:
+                    return OTPResult("Rate limiter service unavailable. Please retry shortly.", OTPFailure.UNAVAILABLE)
 
                 # Fallback to local memory limiter if table inaccessible in non-production
                 now_ts = time.time()
                 ts_cutoff = now_ts - IP_RATE_LIMIT_WINDOW
                 _ip_request_timestamps[client_ip] = [ts for ts in _ip_request_timestamps[client_ip] if ts > ts_cutoff]
                 if len(_ip_request_timestamps[client_ip]) >= effective_max:
-                    return False, "Too many OTP requests from this network. Please wait a minute before retrying."
+                    return OTPResult("Too many OTP requests. Please wait before retrying.",
+                                     OTPFailure.THROTTLED, int(IP_RATE_LIMIT_WINDOW))
                 _ip_request_timestamps[client_ip].append(now_ts)
 
         norm_phone = normalize_indian_mobile(phone_number)
         blind_idx = compute_blind_index(norm_phone)
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"otp:{purpose}:{blind_idx}"},
+        )
         now = datetime.now(timezone.utc)
 
         # 1. Check existing unexpired OTP for resend cooldown
@@ -250,13 +272,16 @@ class OTPService:
                 )
             )
             .order_by(OTPVerification.created_at.desc())
+            .limit(1)
+            .with_for_update()
         )
         res = await session.execute(stmt)
         active_otp = res.scalars().first()
 
         if active_otp and active_otp.resend_after > now:
-            remaining_seconds = int((active_otp.resend_after - now).total_seconds())
-            return False, f"Please wait {remaining_seconds} seconds before requesting a new OTP."
+            remaining_seconds = ceil((active_otp.resend_after - now).total_seconds())
+            return OTPResult(f"Please wait {remaining_seconds} seconds before requesting a new OTP.",
+                             OTPFailure.COOLDOWN, remaining_seconds)
 
         # 2. Invalidate previous unverified OTPs for this phone and purpose
         if active_otp:
@@ -265,7 +290,9 @@ class OTPService:
 
         # 3. Generate 6-digit cryptographic OTP
         otp_digits = f"{secrets.randbelow(900000) + 100000}"
-        verifier_hash = cls.compute_verifier_hash(norm_phone, otp_digits, purpose)
+        verifier_hash = cls.compute_verifier_hash(
+            norm_phone, otp_digits if deliver else secrets.token_urlsafe(32), purpose,
+        )
 
         expires_at = now + timedelta(seconds=settings.OTP_EXPIRY_SECONDS)
         resend_after = now + timedelta(seconds=settings.OTP_RESEND_COOLDOWN_SECONDS)
@@ -281,18 +308,14 @@ class OTPService:
             is_verified=False
         )
         session.add(new_record)
-        await session.flush()
-
-        # 4. Dispatch via SMS provider and verify delivery confirmation before committing cooldown
-        provider = get_sms_provider()
-        dispatched = await provider.send_otp(norm_phone, otp_digits, purpose)
-        if not dispatched:
-            await session.rollback()
-            logger.error("SMS dispatch failed for provider=%s to destination", settings.SMS_PROVIDER)
-            return False, "Failed to deliver SMS verification code. Please verify your phone number and try again."
-
         await session.commit()
-        return True, "Verification code sent successfully."
+        if deliver:
+            if defer is not None:
+                defer(cls.dispatch, norm_phone, otp_digits, purpose)
+            elif not await cls.dispatch(norm_phone, otp_digits, purpose):
+                return OTPResult("SMS provider acceptance could not be confirmed.", OTPFailure.DELIVERY,
+                                 settings.OTP_RESEND_COOLDOWN_SECONDS)
+        return OTPResult("Verification request accepted.", retry_after=settings.OTP_RESEND_COOLDOWN_SECONDS)
 
     @classmethod
     async def verify_otp(
@@ -301,7 +324,7 @@ class OTPService:
         otp_input: str,
         purpose: str,
         session: AsyncSession
-    ) -> Tuple[bool, str]:
+    ) -> OTPResult:
         """Atomically verifies the submitted OTP against the HMAC verifier hash.
 
         Returns:
@@ -330,13 +353,13 @@ class OTPService:
         record = res.scalars().first()
 
         if not record:
-            return False, "Invalid or expired verification code."
+            return OTPResult("Invalid or expired verification code.", OTPFailure.INVALID)
 
         if record.expires_at < now:
-            return False, "Verification code has expired. Please request a new one."
+            return OTPResult("Verification code has expired. Please request a new one.", OTPFailure.EXPIRED)
 
         if record.attempts >= record.max_attempts:
-            return False, "Maximum verification attempts exceeded. Please request a new code."
+            return OTPResult("Maximum verification attempts exceeded. Please request a new code.", OTPFailure.ATTEMPTS)
 
         # Increment attempt counter atomically
         record.attempts += 1
@@ -347,8 +370,8 @@ class OTPService:
             remaining = record.max_attempts - record.attempts
             await session.commit()
             if remaining <= 0:
-                return False, "Too many incorrect attempts. This code is now invalid."
-            return False, f"Incorrect verification code. {remaining} attempts remaining."
+                return OTPResult("Too many incorrect attempts. This code is now invalid.", OTPFailure.ATTEMPTS)
+            return OTPResult(f"Incorrect verification code. {remaining} attempts remaining.", OTPFailure.INVALID)
 
         # 3. Successful match - mark verified and expire immediately to prevent replay
         record.is_verified = True
@@ -356,7 +379,7 @@ class OTPService:
         record.expires_at = now
         await session.commit()
 
-        return True, "Mobile number verified successfully."
+        return OTPResult("Mobile number verified successfully.")
 
     @classmethod
     async def cleanup_expired_rate_limits(cls, session: AsyncSession, retention_minutes: int = 60) -> int:

@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 from fastapi import Body, APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import select, update
+from sqlalchemy import literal_column, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -293,12 +293,12 @@ async def get_my_consent_history(
     }
     res = await session.execute(
         select(AuditEvent)
-        .where(AuditEvent.event_type.in_(target_types))
+        .where(AuditEvent.event_type.in_(target_types),
+               AuditEvent.details.op("->>")(literal_column("'global_patient_id'")) == str(current_user.global_patient_id))
         .order_by(AuditEvent.created_at.desc())
         .limit(100)
     )
     events = res.scalars().all()
-    gp_str = str(current_user.global_patient_id)
     filtered = [
         {
             "id": str(ev.id),
@@ -307,7 +307,6 @@ async def get_my_consent_history(
             "details": ev.details or {},
         }
         for ev in events
-        if (ev.details or {}).get("global_patient_id") == gp_str
     ]
     return filtered
 

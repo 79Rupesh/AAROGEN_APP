@@ -4,10 +4,10 @@ import React, { useEffect, useState } from "react";
 import { apiFetch, endpoints, getApiErrorMessage } from "@/lib/api";
 import { useLaboratoryData } from "../hooks/useLaboratoryData";
 import { LabModuleHeader } from "./LabModuleHeader";
-import { DataTable, EmptyState, ErrorState, LoadingSkeleton, StatusBadge } from "@/components/ui";
+import { DataTable, EmptyState, ErrorState, LoadingSkeleton } from "@/components/ui";
 
 export function LabInventoryView({ roleTitle, baseHref }: { roleTitle: string; baseHref: string }) {
-  const { activeLab, reagents, isLoading, error, refresh } = useLaboratoryData();
+  const { activeLab, reagents, isLoading, error, refresh } = useLaboratoryData({ reagents: true });
   const [feedback,setFeedback]=useState("");
   const [busy,setBusy]=useState(false);
   async function stock(event:React.FormEvent<HTMLFormElement>, lot:boolean){
@@ -55,7 +55,7 @@ export function LabInventoryView({ roleTitle, baseHref }: { roleTitle: string; b
 }
 
 export function LabResourcesView({ roleTitle, baseHref }: { roleTitle: string; baseHref: string }) {
-  const { activeLab, resources, isLoading, error, refresh } = useLaboratoryData();
+  const { activeLab, resources, isLoading, error, refresh } = useLaboratoryData({ resources: true });
   return (
     <div className="space-y-6">
       <LabModuleHeader
@@ -87,7 +87,7 @@ export function LabResourcesView({ roleTitle, baseHref }: { roleTitle: string; b
 }
 
 export function LabQcView({ roleTitle, baseHref }: { roleTitle: string; baseHref: string }) {
-  const { activeLab, qcLots, isLoading, error, refresh } = useLaboratoryData();
+  const { activeLab, qcLots, isLoading, error, refresh } = useLaboratoryData({ qcLots: true });
   const [message, setMessage] = useState("");
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);

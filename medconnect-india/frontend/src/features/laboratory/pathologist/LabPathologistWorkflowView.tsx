@@ -14,7 +14,7 @@ export function LabPathologistWorkflowView({
 }: {
   mode: "RESULT_REVIEW" | "DIGITAL_SIGNATURE";
 }) {
-  const { user, activeLab, labId } = useLaboratoryData();
+  const { user, activeLab, labId } = useLaboratoryData({});
   const [resultId, setResultId] = useState("");
   const [supersedes,setSupersedes] = useState("");
   const [reason,setReason] = useState("");

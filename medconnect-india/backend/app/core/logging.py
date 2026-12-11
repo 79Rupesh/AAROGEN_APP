@@ -12,10 +12,12 @@ PATTERNS_TO_REDACT = [
     # Passwords in JSON / query / form
     (re.compile(r'("(?:password|secret|key|private_key|token)":\s*")([^"]+)(")', re.IGNORECASE), r'\1[REDACTED]\3'),
     (re.compile(r'((?:password|secret|key|token)=)([^&\s]+)', re.IGNORECASE), r'\1[REDACTED]'),
+    # Printed AAROGEN Health IDs.
+    (re.compile(r'\b(?:[0-9]{14}|MC-P-(?:[A-Z2-9]{5}-){4}[A-Z2-9]{6}-[A-Z2-9])\b'), '[REDACTED_HEALTH_ID]'),
     # Indian Aadhaar number (xxxx xxxx xxxx or 12 continuous digits)
     (re.compile(r'\b[2-9]{1}[0-9]{3}[-\s]?[0-9]{4}[-\s]?[0-9]{4}\b'), r'[REDACTED_AADHAAR]'),
     # Indian Phone numbers (+91 xxxxx xxxxx or 10-digit mobile starting with 6-9)
-    (re.compile(r'(?:\+91[-\s]?)?[6-9]\d{9}\b'), r'[REDACTED_PHONE]'),
+    (re.compile(r'(?<![A-Za-z0-9])(?:\+91[-\s]?)?[6-9]\d{9}\b'), r'[REDACTED_PHONE]'),
     # Email addresses
     (re.compile(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b'), r'[REDACTED_EMAIL]')
 ]

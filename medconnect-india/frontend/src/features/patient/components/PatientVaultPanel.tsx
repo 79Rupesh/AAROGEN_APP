@@ -10,9 +10,11 @@ import {
   loadVaultFromStorage,
   lockVault,
   saveVaultToStorage,
+  sameVaultKey,
   unlockPatientVault,
 } from "@/lib/keystore";
 import { uint8ArrayToBase64 } from "@/lib/crypto";
+import { useAuth } from "@/lib/auth-context";
 import { patientService } from "../services/patient.service";
 import { StatusBadge } from "@/components/ui";
 import { Download, KeyRound, Lock, ShieldCheck, Unlock, Upload } from "lucide-react";
@@ -24,6 +26,8 @@ export function PatientVaultPanel({
   onVaultStatusChange?: (unlocked: boolean) => void;
   compact?: boolean;
 }) {
+  const { user } = useAuth();
+  const [imported, setImported] = useState<EncryptedVaultEnvelope | null>(null);
   const [vaultEnvelope, setVaultEnvelope] = useState<EncryptedVaultEnvelope | null>(null);
   const [unlocked, setUnlocked] = useState(false);
   const [modalMode, setModalMode] = useState<"NONE" | "CREATE" | "UNLOCK">("NONE");
@@ -66,11 +70,18 @@ export function PatientVaultPanel({
 
   async function handleUnlockVault(e: React.FormEvent) {
     e.preventDefault();
-    if (!vaultEnvelope) return;
+    const target = imported ?? vaultEnvelope;
+    if (!target) return;
     setError(null);
     setBusy(true);
     try {
-      await unlockPatientVault(passphrase, vaultEnvelope);
+      await unlockPatientVault(passphrase, target);
+      if (imported && user?.patient_public_key && sameVaultKey(target.publicKey, user.patient_public_key) &&
+          (!vaultEnvelope || sameVaultKey(target.publicKey, vaultEnvelope.publicKey))) {
+        saveVaultToStorage(target);
+        setVaultEnvelope(target);
+      }
+      setImported(null);
       setUnlocked(true);
       onVaultStatusChange?.(true);
       setModalMode("NONE");
@@ -108,8 +119,7 @@ export function PatientVaultPanel({
     reader.onload = (ev) => {
       try {
         const env = importVaultJson(String(ev.target?.result || ""));
-        saveVaultToStorage(env);
-        setVaultEnvelope(env);
+        setImported(env);
         setModalMode("UNLOCK");
         setError(null);
         setMessage("Encrypted vault backup imported. Enter your passphrase to unlock.");
@@ -144,7 +154,9 @@ export function PatientVaultPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {!vaultEnvelope ? (
+          {!vaultEnvelope && !unlocked && user?.patient_public_key ? (
+            <span className="text-xs text-slate-700">Restore your encrypted vault backup to open existing reports.</span>
+          ) : !vaultEnvelope && !unlocked ? (
             <button
               type="button"
               onClick={() => {
@@ -170,6 +182,7 @@ export function PatientVaultPanel({
               type="button"
               onClick={() => {
                 setModalMode("UNLOCK");
+                setImported(null);
                 setError(null);
               }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-[#087E8B] hover:bg-[#0B5F70] transition-colors"
@@ -240,6 +253,7 @@ export function PatientVaultPanel({
               type="button"
               onClick={() => {
                 setModalMode("NONE");
+                setImported(null);
                 setPassphrase("");
               }}
               className="px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-[#172B36]"

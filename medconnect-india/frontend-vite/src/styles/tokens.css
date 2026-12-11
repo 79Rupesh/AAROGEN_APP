@@ -1,0 +1,23 @@
+:root {
+  --aarogen-blue: #0756b8;
+  --aarogen-blue-hover: #054799;
+  --aarogen-cyan: #12b8dc;
+  --aarogen-green: #45b936;
+  --aarogen-deep-navy: #102b4e;
+
+  --aarogen-bg: #f5f9fc;
+  --aarogen-surface: #ffffff;
+  --aarogen-surface-muted: #eef5f9;
+  --aarogen-ink: #172b36;
+  --aarogen-muted: #647782;
+  --aarogen-border: #d9e4e9;
+
+  --status-verified-bg: #e7f6e5;
+  --status-verified-fg: #1d6b14;
+  --status-pending-bg: #fef3c7;
+  --status-pending-fg: #92400e;
+  --status-danger-bg: #fee2e2;
+  --status-danger-fg: #991b1b;
+  --status-info-bg: #e0f2fe;
+  --status-info-fg: #075985;
+}

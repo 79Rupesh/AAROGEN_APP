@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime
 from typing import Literal, Optional, List
-from pydantic import BaseModel, EmailStr, Field, ConfigDict
+from pydantic import BaseModel, EmailStr, Field, ConfigDict, field_validator
+from app.core.public_keys import public_vault_key
 
 
 AccountType = Literal["PATIENT", "DOCTOR", "STAFF"]
@@ -42,7 +43,7 @@ class PasswordResetRequest(BaseModel):
 
 
 class PasswordResetConfirm(BaseModel):
-    token: str
+    token: str = Field(min_length=1, max_length=256)
     new_password: str = Field(min_length=8, max_length=128)
 
 
@@ -67,6 +68,7 @@ class UserResponse(BaseModel):
     is_platform_admin: bool
     is_doctor: bool = False
     is_doctor_verified: bool = False
+    is_phone_verified: bool = False
     global_patient_id: Optional[uuid.UUID] = None
     created_at: datetime
     account_type: AccountType = "PATIENT"
@@ -74,3 +76,8 @@ class UserResponse(BaseModel):
     patient_public_key: Optional[str] = None
     doctor_public_key: Optional[str] = None
     memberships: List[UserMembershipSummary] = Field(default_factory=list)
+
+    @field_validator("patient_public_key", "doctor_public_key")
+    @classmethod
+    def public_vault_key(cls, value: Optional[str]) -> Optional[str]:
+        return public_vault_key(value, preserve_encoding=True)

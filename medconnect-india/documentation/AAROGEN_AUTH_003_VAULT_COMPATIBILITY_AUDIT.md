@@ -1,0 +1,18 @@
+# AUTH-003 browser vault compatibility audit
+
+## Existing contract
+
+FastAPI's `GET /api/v1/auth/me` reads `patient_public_key` from the patient's UUID linked to the signed-in user and `doctor_public_key` from the user's newest active doctor encryption-key registration. Both fields contain nullable Base64 X25519 public keys. The patient's account may also be a doctor. A report's Ed25519 verification key travels with its separately authorized report bundle. There is no user signing-key field in this profile. [FastAPI profile](../backend/app/api/v1/auth.py) and [response schema](../backend/app/schemas/auth.py).
+
+After sign-in or reload, the browser selects the profile's user UUID. It moves a matching legacy localStorage envelope into that user's namespace when that destination is empty. AUTH-002 omitted both fields, which prevented adoption on the first visit by a returning user. Already-scoped envelopes load by account. Envelope v1 stores a public key and an AES-GCM encrypted private key protected by a passphrase, salt and PBKDF2-HMAC-SHA256. New envelopes use 600,000 iterations. Unlocking uses browser memory. Session changes clear active key buffers. The inspected vault uses localStorage, without IndexedDB or sessionStorage persistence. [Session consumer](../frontend/src/lib/auth-context.tsx) and [keystore](../frontend/src/lib/keystore.ts).
+
+The patient vault supports encrypted JSON export/import. The doctor vault uses its device envelope and explicit proof-of-possession enrollment or rotation. The patient public-key update stores one current key. Doctor enrollment versions keys and retains the previous public registration. A consent-bound doctor capsule needs re-sharing to the new active key after rotation. Health ID recovery returns an identifier and cannot recover a lost decryption key. [Patient vault](../frontend/src/features/patient/components/PatientVaultPanel.tsx), [doctor enrollment](../backend/app/api/v1/doctors.py) and [patient identity and report access](../backend/app/api/v1/patients.py).
+
+An X25519 exchange and HKDF-SHA256 derive the wrapping key for a report's AES-GCM data key. The browser decrypts the encrypted PDF, checks its SHA-256 digest and verifies the signed metadata with Ed25519. The server checks patient ownership, or for doctors the consent scope, verification status and active key-bound capsule. Profile metadata alone grants no report access. [Browser crypto](../frontend/src/lib/crypto.ts), [patient report viewer](../frontend/src/features/patient/components/PatientReportsView.tsx) and [doctor rotation regression](../backend/tests/test_doctor_key_rewrapping.py).
+
+## Implementation and verification plan
+
+1. Restore the two public fields on the authenticated self profile. Validate the 32-byte Base64 representation, including legacy unpadded encoding. Read only the associated public columns under the existing restricted database role. Preserve access denial for inactive accounts and revoked sessions.
+2. Compare valid legacy public-key encodings by their bytes before adoption. Keep unmatched envelopes in place. Test missing, malformed, rotated and unrelated registrations, including an account with both vaults.
+3. Sign in through the real browser with an existing encrypted report, switch only the test profile request to Nest, unlock the old envelope and verify the decrypted PDF. Extend the doctor rotation test through patient-authorized re-sharing and decryption of the original report.
+4. Inspect the revision 0019 PostgreSQL catalog in the isolated cluster and exercise branch denial using two labs. Document the proposed branch schema, permissions, reversible rollout and authorization decisions that still require owner approval.

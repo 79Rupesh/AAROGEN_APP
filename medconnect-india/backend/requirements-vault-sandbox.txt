@@ -1,0 +1,4 @@
+# Optional SDK for the isolated PHR document application.
+botocore>=1.40,<2
+pypdf>=6.21.4,<7
+Pillow>=10

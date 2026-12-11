@@ -9,8 +9,11 @@ if sys.platform == "win32":
 
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 import time
 import uuid
 
@@ -60,9 +63,10 @@ class SafeLoggingMiddleware:
             await self.app(scope, receive, send_wrapper)
         finally:
             process_time = (time.perf_counter() - start_time) * 1000
-            path = scope.get("path", "")
+            # Access logs identify the route without patient or document IDs.
+            route = getattr(scope.get("route"), "path", None) or "<unmatched>"
             method = scope.get("method", "")
-            logger.info("%s %s -> %d (%.2fms)", method, path, status_code, process_time)
+            logger.info("%s %s -> %d (%.2fms)", method, route, status_code, process_time)
 
 
 def create_application() -> FastAPI:
@@ -91,6 +95,33 @@ def create_application() -> FastAPI:
 
     # Mount versioned API routes
     app.include_router(api_router, prefix=settings.API_V1_PREFIX)
+
+    secret_paths = {
+        f"{settings.API_V1_PREFIX}{path}"
+        for path in (
+            "/auth/register", "/auth/login", "/auth/refresh",
+            "/auth/password-reset/request", "/auth/password-reset/confirm",
+            "/patients/otp/request", "/patients/otp/verify", "/patients/register", "/patients/recover",
+        )
+    }
+
+    @app.exception_handler(RequestValidationError)
+    async def sanitize_session_input_error(request: Request, error: RequestValidationError):
+        path = request.scope["path"]
+        root_path = request.scope.get("root_path", "")
+        if request.method != "POST" or not (
+            path in secret_paths or path.removeprefix(root_path) in secret_paths
+        ):
+            return await request_validation_exception_handler(request, error)
+        # FastAPI's default validation response can reflect submitted credentials and codes.
+        return JSONResponse(
+            status_code=422,
+            content={"detail": [
+                {"loc": issue["loc"], "type": issue["type"], "msg": "Invalid input"}
+                for issue in error.errors()
+            ]},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/", tags=["Root"])
     async def root_redirect():

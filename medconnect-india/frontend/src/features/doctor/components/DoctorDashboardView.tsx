@@ -30,7 +30,7 @@ import {
 
 export function DoctorDashboardView() {
   const { overview, patients, reports, requests, notifications, isLoading, error, refresh } =
-    useDoctorPortalData();
+    useDoctorPortalData({ overview: true, patients: true, reports: true, requests: true, notifications: true });
 
   if (isLoading) {
     return (

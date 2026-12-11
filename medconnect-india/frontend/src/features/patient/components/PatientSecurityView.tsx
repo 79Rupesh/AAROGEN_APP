@@ -10,7 +10,7 @@ import { ActivityTimeline, EmptyState, StatusBadge } from "@/components/ui";
 import { KeyRound, Lock, ShieldCheck } from "lucide-react";
 
 export function PatientSecurityView() {
-  const { user, card, history } = usePatientPortalData();
+  const { user, card, history } = usePatientPortalData({ card: true, history: true });
   const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetBusy, setResetBusy] = useState(false);

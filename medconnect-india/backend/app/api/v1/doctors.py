@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select, or_, update
+from sqlalchemy import String, cast, literal_column, select, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import crypto
@@ -52,7 +52,7 @@ class DoctorKeyEnrollRequest(BaseModel):
 
 
 class DoctorConsentRequestCreate(ScopedConsent):
-    permanent_patient_id: str = Field(min_length=10, max_length=64)
+    permanent_patient_id: str = Field(min_length=10, max_length=64, description="14-digit Health ID or printed legacy card ID")
     disclosing_laboratory_id: uuid.UUID
     scope: ConsentScope = ConsentScope.FULL_HISTORY
     purpose: str = Field(min_length=5, max_length=255)
@@ -424,7 +424,7 @@ async def request_patient_consent(
     if not PatientIDService.validate_patient_id(pid):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid Permanent Patient ID checksum.")
 
-    gp_res = await session.execute(select(GlobalPatient).where(GlobalPatient.permanent_patient_id == pid))
+    gp_res = await session.execute(select(GlobalPatient).where(PatientIDService.matches_reference(pid)))
     gp = gp_res.scalar_one_or_none()
     if not gp:
         raise HTTPException(
@@ -867,6 +867,9 @@ async def list_doctor_notifications(
 ):
     response.headers["Cache-Control"] = "no-store"
     _require_doctor(current_user)
+    owned_consents = select(cast(ConsentGrant.id, String)).where(
+        ConsentGrant.requesting_doctor_user_id == current_user.id
+    )
     res = await session.execute(
         select(AuditEvent)
         .where(
@@ -875,12 +878,16 @@ async def list_doctor_notifications(
                 "CONSENT_GRANT_REJECTED",
                 "CONSENT_GRANT_REVOKED",
                 "DOCTOR_CONSENT_REQUESTED",
-            })
+            }),
+            or_(
+                AuditEvent.user_id == current_user.id,
+                AuditEvent.details.op("->>")(literal_column("'requesting_doctor_user_id'")) == str(current_user.id),
+                AuditEvent.details.op("->>")(literal_column("'consent_id'")).in_(owned_consents),
+            )
         )
         .order_by(AuditEvent.created_at.desc())
         .limit(50)
     )
-    doc_id = str(current_user.id)
     events = res.scalars().all()
     return [
         {
@@ -890,5 +897,4 @@ async def list_doctor_notifications(
             "details": ev.details or {},
         }
         for ev in events
-        if ev.user_id == current_user.id or (ev.details or {}).get("requesting_doctor_user_id") == doc_id
     ]

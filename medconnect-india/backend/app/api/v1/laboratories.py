@@ -1,7 +1,7 @@
 import uuid
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -15,6 +15,11 @@ from app.api.deps import (
 )
 from app.models.user import User
 from app.models.laboratory import Laboratory, LaboratoryMembership, LaboratoryRole
+from app.models.diagnostic import TestCatalog
+from app.models.inventory import ReagentItem
+from app.models.patient import LabPatientRecord
+from app.models.qc import QualityControlLot
+from app.models.resource import LaboratoryResource
 from app.schemas.laboratory import (
     LaboratoryCreate,
     LaboratoryResponse,
@@ -25,6 +30,26 @@ from app.schemas.laboratory import (
 from app.services.audit import record_audit_event
 
 router = APIRouter()
+
+
+@router.get("/{laboratory_id}/dashboard-summary")
+async def dashboard_summary(
+    laboratory_id: uuid.UUID,
+    context: TenantContext = Depends(TenantSecurityDependency(Permission.VIEW_ORDER)),
+    session: AsyncSession = Depends(get_db),
+):
+    counters = [select(func.count()).select_from(TestCatalog).scalar_subquery().label("catalog")]
+    allowed_counters = (
+        (Permission.VIEW_PATIENT, "patients", select(func.count()).select_from(LabPatientRecord)),
+        (Permission.MANAGE_INVENTORY, "reagents", select(func.count()).select_from(ReagentItem)),
+        (Permission.MANAGE_EQUIPMENT, "resources", select(func.count()).select_from(LaboratoryResource)),
+        (Permission.VIEW_QC, "qc_lots", select(func.count()).select_from(QualityControlLot)),
+        (Permission.MANAGE_STAFF, "active_members", select(func.count()).select_from(LaboratoryMembership)
+         .where(LaboratoryMembership.laboratory_id == laboratory_id, LaboratoryMembership.is_active.is_(True))),
+    )
+    counters.extend(query.scalar_subquery().label(name) for permission, name, query in allowed_counters
+                    if context.has_permission(permission))
+    return (await session.execute(select(*counters))).mappings().one()
 
 
 @router.get(

@@ -21,7 +21,7 @@ BirthYear = Annotated[int, Field(ge=1900), AfterValidator(valid_birth_year)]
 
 class PatientCreate(BaseModel):
     dob: Optional[Annotated[date, AfterValidator(valid_birth_date)]] = None
-    permanent_patient_id: Optional[str] = Field(default=None, max_length=64)
+    permanent_patient_id: Optional[str] = Field(default=None, max_length=64, description="14-digit Health ID or printed legacy card ID")
     full_name: str = Field(min_length=2, max_length=255)
     phone_number: Optional[str] = Field(default=None, max_length=32)
     birth_year: Optional[BirthYear] = Field(default=None)
@@ -63,6 +63,7 @@ class PatientLookupRequest(BaseModel):
 
 class PatientPublicKeyUpdate(BaseModel):
     public_key: str = Field(min_length=40, max_length=64, description="Base64 encoded 32-byte X25519 public key")
+    create_only: bool = False
 
 
 class KeyCapsuleSchema(BaseModel):
@@ -96,6 +97,8 @@ class EncryptedReportResponse(BaseModel):
     signer_public_key_hex: str
     metadata_payload: str
     reported_at: datetime
+    report_version: int | None = None
+    signer_key_status: str | None = None
 
 
 class DemoReportGenerateRequest(BaseModel):
@@ -105,15 +108,24 @@ class DemoReportGenerateRequest(BaseModel):
 
 # ----------------- PHASE 5: PATIENT IDENTITY, OTP & DIGITAL CARD SCHEMAS -----------------
 
+OTPPurpose = Literal["REGISTRATION", "ID_RECOVERY", "PHONE_CHANGE", "CONSENT"]
+
+
 class OTPRequestSchema(BaseModel):
     phone_number: str = Field(min_length=10, max_length=20, description="10-digit Indian or E.164 mobile number")
-    purpose: str = Field(default="REGISTRATION", description="REGISTRATION, ID_RECOVERY, PHONE_CHANGE, CONSENT")
+    purpose: OTPPurpose = "REGISTRATION"
+
+
+class OTPRequestResponse(BaseModel):
+    success: Literal[True] = True
+    message: str
+    resend_after_seconds: int
 
 
 class OTPVerifySchema(BaseModel):
     phone_number: str = Field(min_length=10, max_length=20)
     otp_code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
-    purpose: str = Field(default="REGISTRATION")
+    purpose: OTPPurpose = "REGISTRATION"
 
 
 class PatientSelfRegister(BaseModel):
@@ -136,7 +148,7 @@ class PatientSelfRegister(BaseModel):
 class PatientCardResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    permanent_patient_id: str
+    permanent_patient_id: str = Field(pattern=r"^[0-9]{14}$", description="Permanent AAROGEN Health ID, including leading zeroes")
     full_name: str
     card_status: str
     card_issued_at: Optional[datetime] = None
@@ -155,19 +167,19 @@ class PatientRecoveryResponse(BaseModel):
     found: bool
     requires_challenge: bool = False
     challenge_type: Optional[str] = None
-    permanent_patient_id: Optional[str] = None
+    permanent_patient_id: Optional[str] = Field(default=None, pattern=r"^[0-9]{14}$")
     full_name: Optional[str] = None
     card_status: Optional[str] = None
     message: str
 
 
 class QRResolveRequest(BaseModel):
-    pid: str = Field(min_length=10, max_length=64, description="Opaque Permanent Patient ID from QR payload")
+    pid: str = Field(min_length=10, max_length=64, description="14-digit Health ID or printed legacy card ID from the QR payload")
 
 
 class QRResolveResponse(BaseModel):
     valid: bool
-    permanent_patient_id: Optional[str] = None
+    permanent_patient_id: Optional[str] = Field(default=None, pattern=r"^[0-9]{14}$")
     patient_name: Optional[str] = None
     card_status: Optional[str] = None
     consent_required: bool = True

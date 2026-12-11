@@ -1,10 +1,12 @@
 import uuid
 import base64
 import hashlib
+from sqlalchemy import select
 from app.core import crypto
 import pytest
 from httpx import AsyncClient
-from app.core.database import AsyncSessionLocal
+from app.core.database import AsyncSessionLocal, set_tenant_context
+from app.models.diagnostic import DiagnosticReport, OrderStatus, TestOrder
 from app.models.user import User
 from app.models.laboratory import Laboratory, LaboratoryMembership, LaboratoryRole
 from session_helpers import issue_test_token, enroll_doctor_key
@@ -100,24 +102,28 @@ async def test_full_clinical_laboratory_workflow(client: AsyncClient):
     repeat = await client.post(f"/api/v1/laboratories/{lab_id}/patients", headers=reception_headers, json=pat_payload)
     assert repeat.json()["id"] == patient["id"]
 
-    # 4. Place Diagnostic Order
-    order_payload = {
-        "lab_patient_record_id": patient["id"],
-        "test_codes": ["HGB"],
-        "referring_doctor": "Dr. V. Rao"
-    }
-    order_res = await client.post(f"/api/v1/laboratories/{lab_id}/orders", headers=reception_headers, json=order_payload)
-    assert order_res.status_code == 201, order_res.text
-    order = order_res.json()
-    assert len(order["samples"]) == 1
+    # 4. Book online as the patient and verify the persisted order and price.
+    order_res = await client.post(f"/api/v1/patients/me/booking/{lab_id}", headers=patient_headers,
+                                  json={"request_id": str(uuid.uuid4()), "test_codes": ["HGB"]})
+    assert order_res.status_code == 200, order_res.text
+    order_number = order_res.json()["order_number"]
+    async with AsyncSessionLocal() as db:
+        await set_tenant_context(db, lab.id)
+        saved_order = await db.scalar(select(TestOrder).where(TestOrder.order_number == order_number))
+        assert str(saved_order.lab_patient_record_id) == patient["id"]
+        assert saved_order.status == OrderStatus.PENDING
+        order = {"id": str(saved_order.id), "order_number": order_number}
     billing=f"/api/v1/laboratories/{lab_id}/billing/invoices"
     invoice=(await client.post(billing,headers=reception_headers,json={"order_id":order["id"]})).json()["id"]
     receipt=await client.post(f"{billing}/{invoice}/payments",headers=reception_headers,json={"amount":"250.00","mode":"CASH","request_id":str(uuid.uuid4())})
     assert receipt.status_code==200
     assert float((await client.get("/api/v1/patients/me/bills",headers=patient_headers)).json()[0]["due"])==0
-    sample_barcode = order["samples"][0]["barcode"]
     tracking = await client.get(f"/api/v1/laboratories/{lab_id}/samples", headers=reception_headers)
-    assert tracking.json()["items"][0]["barcode"] == sample_barcode
+    sample_barcode = tracking.json()["items"][0]["barcode"]
+    assert tracking.json()["items"][0]["order_number"] == order_number
+    summary = await client.get(f"/api/v1/laboratories/{lab_id}/dashboard-summary", headers=reception_headers)
+    assert summary.json() == {"patients": 1, "catalog": 1}
+    assert (await client.get(f"/api/v1/laboratories/{lab_id}/dashboard-summary", headers=patient_headers)).status_code == 403
     assert "clinical_value" not in tracking.json()["items"][0]
     assert (await client.get(f"/api/v1/laboratories/{lab_id}/worklist", headers=reception_headers)).status_code == 403
 
@@ -227,6 +233,11 @@ async def test_full_clinical_laboratory_workflow(client: AsyncClient):
     doc_h={"Authorization":f"Bearer {await issue_test_token(doc_id)}"}
     private,public=crypto.generate_x25519_keypair()
     key=(await enroll_doctor_key(client,doc_h,doc_id,private,public)).json()
+    incomplete_consent = await client.post("/api/v1/doctors/consent-requests", headers=doc_h, json={
+        "permanent_patient_id": card.json()["permanent_patient_id"], "disclosing_laboratory_id": lab_id,
+        "scope": "SINGLE_ORDER", "purpose": "Review diagnostic results", "duration_hours": 24,
+    })
+    assert incomplete_consent.status_code == 422
     consent=await client.post("/api/v1/doctors/consent-requests",headers=doc_h,json={
         "permanent_patient_id":card.json()["permanent_patient_id"],"disclosing_laboratory_id":lab_id,"order_id":order["id"],
         "scope":"SINGLE_ORDER","purpose":"Review diagnostic results","duration_hours":24})
@@ -247,3 +258,9 @@ async def test_full_clinical_laboratory_workflow(client: AsyncClient):
     assert crypto.decrypt_aes_gcm(shared["ciphertext"],shared["nonce"],doc_dek)==pdf
     assert (await client.post(prefix+"/revoke",headers=patient_headers)).status_code==200
     assert (await client.get(endpoint,headers=doc_h)).status_code==403
+    notices = (await client.get("/api/v1/doctors/notifications", headers=doc_h)).json()
+    assert any(item["event_type"] == "CONSENT_GRANT_REVOKED" and item["details"]["consent_id"] == grant for item in notices)
+    async with AsyncSessionLocal() as db:
+        await set_tenant_context(db, lab.id)
+        stored_report = await db.get(DiagnosticReport, uuid.UUID(report["id"]))
+        assert stored_report.version == 1 and stored_report.content_sha256 == hashlib.sha256(pdf).hexdigest()

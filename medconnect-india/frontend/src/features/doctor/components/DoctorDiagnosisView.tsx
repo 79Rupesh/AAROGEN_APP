@@ -8,7 +8,7 @@ import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { FileCheck } from "lucide-react";
 
 export function DoctorDiagnosisView() {
-  const { overview, patients } = useDoctorPortalData();
+  const { overview, patients } = useDoctorPortalData({ overview: true, patients: true });
   const [patientId, setPatientId] = useState("");
   const [diagnosisName, setDiagnosisName] = useState("");
   const [diagnosisCode, setDiagnosisCode] = useState("");

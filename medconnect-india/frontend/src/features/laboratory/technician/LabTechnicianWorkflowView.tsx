@@ -12,7 +12,7 @@ export function LabTechnicianWorkflowView({
 }: {
   mode: "SAMPLE_RECEIVING" | "RESULT_ENTRY";
 }) {
-  const { activeLab, labId } = useLaboratoryData();
+  const { activeLab, labId } = useLaboratoryData({});
   const [barcode, setBarcode] = useState("");
   const [paramCode, setParamCode] = useState("");
   const [remark,setRemark]=useState("");

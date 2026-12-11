@@ -7,7 +7,7 @@ import { EmptyState, ErrorState, LoadingSkeleton, StatusBadge } from "@/componen
 import { History } from "lucide-react";
 
 export function DoctorAccessHistoryView() {
-  const { requests, notifications, isLoading, error, refresh } = useDoctorPortalData();
+  const { requests, notifications, isLoading, error, refresh } = useDoctorPortalData({ requests: true, notifications: true });
 
   return (
     <div className="space-y-6">

@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 
 export function PatientDashboardView() {
-  const { user, card, reports, consents, history, isLoading, error, refresh } = usePatientPortalData();
+  const { user, card, reports, consents, history, isLoading, error, refresh } = usePatientPortalData({ card: true, reports: true, consents: true, history: true });
 
   if (isLoading) {
     return (
@@ -44,7 +44,6 @@ export function PatientDashboardView() {
 
   const pendingConsents = consents.filter((c) => c.status === "PENDING");
   const activeConsents = consents.filter((c) => c.status === "ACTIVE");
-  const verifiedReports = reports.filter((r) => r.status === "SIGNED" || r.status === "PUBLISHED" || r.status === "VERIFIED");
 
   const quickActions = [
     { label: "View Health ID", desc: "Permanent ID", href: "/patient/health-id", icon: IdCard },
@@ -166,9 +165,9 @@ export function PatientDashboardView() {
         </div>
         <div className="transition-transform hover:-translate-y-0.5">
           <StatCard
-            label="Verified / Signed Reports"
-            value={verifiedReports.length}
-            subtext="Ed25519 signed records"
+            label="Reports With Vault Keys"
+            value={reports.filter(report => report.has_patient_capsule).length}
+            subtext="Encrypted reports ready to unlock"
             iconName="shieldCheck"
             tone="success"
           />

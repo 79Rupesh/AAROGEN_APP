@@ -18,7 +18,7 @@ export function LabPatientsView({
   showRegistration?: boolean;
   showLookup?: boolean;
 }) {
-  const { activeLab, labId, patients, isLoading, error, refresh } = useLaboratoryData();
+  const { activeLab, labId, patients, isLoading, error, refresh } = useLaboratoryData({ patients: true });
   const [search, setSearch] = useState("");
   const [lookupPhone, setLookupPhone] = useState("");
   const [lookupResult, setLookupResult] = useState<string | null>(null);

@@ -8,7 +8,7 @@ import { EmptyState, ErrorState, LoadingSkeleton, StatusBadge } from "@/componen
 import { Check, Copy, CreditCard, IdCard, KeyRound, ShieldCheck } from "lucide-react";
 
 export function PatientHealthIdView() {
-  const { user, card, isLoading, error, refresh } = usePatientPortalData();
+  const { user, card, isLoading, error, refresh } = usePatientPortalData({ card: true });
   const [copied, setCopied] = useState(false);
 
   if (isLoading) return <LoadingSkeleton rows={4} />;

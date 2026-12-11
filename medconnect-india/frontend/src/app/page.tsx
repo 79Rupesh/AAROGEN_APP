@@ -15,7 +15,6 @@ import {
   Lock,
   ArrowRight,
   ArrowUpRight,
-  HeartPulse,
   QrCode,
   KeyRound,
   ClipboardCheck,

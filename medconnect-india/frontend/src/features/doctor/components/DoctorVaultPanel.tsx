@@ -8,7 +8,8 @@ import {
   getActiveDoctorPrivateKey,
   loadDoctorVaultFromStorage,
   lockDoctorVault,
-  saveDoctorVaultToStorage,
+  stageDoctorVault,
+  confirmDoctorVault,
   unlockDoctorVault,
 } from "@/lib/keystore";
 import { doctorService } from "../services/doctor.service";
@@ -48,9 +49,7 @@ export function DoctorVaultPanel({
     setMsg(null);
     try {
       const { envelope, privateKey, publicKey } = await createDoctorVault(passphrase);
-      saveDoctorVaultToStorage(envelope);
-      setDoctorVault(envelope);
-      setVaultUnlocked(true);
+      stageDoctorVault(overview.user_id, envelope);
 
       const pubB64 = uint8ArrayToBase64(publicKey);
       const ch = await doctorService.createKeyChallenge(pubB64);
@@ -66,6 +65,9 @@ export function DoctorVaultPanel({
         challenge_id: ch.challenge_id,
         pop_mac_b64: popMacB64,
       });
+      confirmDoctorVault(overview.user_id, pubB64);
+      setDoctorVault(envelope);
+      setVaultUnlocked(true);
 
       setPassphrase("");
       setMsg({
@@ -74,6 +76,8 @@ export function DoctorVaultPanel({
       });
       onChanged?.();
     } catch (err: unknown) {
+      lockDoctorVault();
+      setVaultUnlocked(false);
       setMsg({ type: "error", text: err instanceof Error ? err.message : "Key enrollment failed." });
     } finally {
       setBusy(false);

@@ -1,73 +1,38 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback } from "react";
 import { useAuth } from "@/lib/auth-context";
+import { useScreenData } from "@/lib/use-screen-data";
 import { doctorService } from "../services/doctor.service";
-import type {
-  DoctorAuthorizedPatientItem,
-  DoctorConsentRequestItem,
-  DoctorLabOption,
-  DoctorNotificationItem,
-  DoctorOverview,
-  DoctorSharedReportItem,
-} from "../types/doctor.types";
 
-export function useDoctorPortalData() {
+type Resources = Partial<Record<"overview" | "labs" | "requests" | "patients" | "reports" | "notifications", boolean>>;
+
+export function useDoctorPortalData(resources: Resources) {
+  const { overview: loadOverview, labs: loadLabs, requests: loadRequests, patients: loadPatients, reports: loadReports, notifications: loadNotifications } = resources;
   const { user } = useAuth();
-  const [overview, setOverview] = useState<DoctorOverview | null>(null);
-  const [labs, setLabs] = useState<DoctorLabOption[]>([]);
-  const [requests, setRequests] = useState<DoctorConsentRequestItem[]>([]);
-  const [patients, setPatients] = useState<DoctorAuthorizedPatientItem[]>([]);
-  const [reports, setReports] = useState<DoctorSharedReportItem[]>([]);
-  const [notifications, setNotifications] = useState<DoctorNotificationItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const enrolled = Boolean(user?.is_doctor);
 
-  const refresh = useCallback(async () => {
-    if (!user) {
-      setIsLoading(false);
-      return;
-    }
-    setIsLoading(true);
-    setError(null);
-    try {
-      const ov = await doctorService.getOverview();
-      setOverview(ov);
-      if (ov.is_doctor) {
-        const [l, r, p, rep, n] = await Promise.all([
-          doctorService.getLaboratories(),
-          doctorService.getConsentRequests(),
-          doctorService.getAuthorizedPatients(),
-          doctorService.getSharedReports(),
-          doctorService.getNotifications(),
-        ]);
-        setLabs(l);
-        setRequests(r);
-        setPatients(p);
-        setReports(rep);
-        setNotifications(n);
-      }
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Unable to load Doctor Portal data.");
-    } finally {
-      setIsLoading(false);
-    }
-  }, [user]);
-
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
-
+  const load = useCallback(async () => {
+    const [overview, labs, requests, patients, reports, notifications] = await Promise.all([
+      loadOverview ? doctorService.getOverview() : null,
+      loadLabs && enrolled ? doctorService.getLaboratories() : [],
+      loadRequests && enrolled ? doctorService.getConsentRequests() : [],
+      loadPatients && enrolled ? doctorService.getAuthorizedPatients() : [],
+      loadReports && enrolled ? doctorService.getSharedReports() : [],
+      loadNotifications && enrolled ? doctorService.getNotifications() : [],
+    ]);
+    return { overview, labs, requests, patients, reports, notifications };
+  }, [loadOverview, loadLabs, loadRequests, loadPatients, loadReports, loadNotifications, enrolled]);
+  const scope = user?.id;
+  const { data, ...state } = useScreenData(scope, load);
   return {
     user,
-    overview,
-    labs,
-    requests,
-    patients,
-    reports,
-    notifications,
-    isLoading,
-    error,
-    refresh,
+    overview: data?.overview ?? null,
+    labs: data?.labs ?? [],
+    requests: data?.requests ?? [],
+    patients: data?.patients ?? [],
+    reports: data?.reports ?? [],
+    notifications: data?.notifications ?? [],
+    ...state,
   };
 }

@@ -24,7 +24,7 @@ export function LabRoleUnavailableView({
   detail: string;
   requirement: string;
 }) {
-  const { activeLab } = useLaboratoryData();
+  const { activeLab } = useLaboratoryData({});
   return (
     <div className="space-y-6">
       <LabModuleHeader

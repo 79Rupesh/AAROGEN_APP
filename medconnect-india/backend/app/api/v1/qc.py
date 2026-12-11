@@ -1,7 +1,7 @@
 import uuid
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -84,6 +84,14 @@ async def record_qc_run(
     context: TenantContext = Depends(TenantSecurityDependency(Permission.MANAGE_QC)),
     session: AsyncSession = Depends(get_db)
 ) -> QCRunResponse:
+    run = await evaluate_qc_run(laboratory_id, data, session)
+    await session.commit()
+    return run
+
+
+async def evaluate_qc_run(
+    laboratory_id: uuid.UUID, data: QCRunCreate, session: AsyncSession, *, branch_id: uuid.UUID | None = None
+) -> QCRunResponse:
     # 1. Fetch QC lot
     lot_stmt = select(QualityControlLot).where(
         QualityControlLot.tenant_id == laboratory_id,
@@ -105,6 +113,12 @@ async def record_qc_run(
         .order_by(QualityControlRun.run_timestamp.desc(), QualityControlRun.id.desc())
         .limit(15)
     )
+    if branch_id is not None:
+        hist_stmt = hist_stmt.where(text("""
+            EXISTS (SELECT FROM booking_sandbox.quality_run_source source
+                WHERE source.run=qc_runs.id AND source.lab=qc_runs.tenant_id
+                AND source.site=:branch AND source.serial=:serial)
+            """).bindparams(branch=branch_id, serial=lot.analyzer_serial))
     hist_res = await session.execute(hist_stmt)
     historical_z_scores = [row[0] for row in reversed(hist_res.all())]
 
@@ -129,7 +143,7 @@ async def record_qc_run(
         operator_notes=data.operator_notes
     )
     session.add(run)
-    await session.commit()
+    await session.flush()
     return QCRunResponse(
         id=run.id,
         tenant_id=run.tenant_id,

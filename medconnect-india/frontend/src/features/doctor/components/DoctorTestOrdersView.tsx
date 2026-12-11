@@ -4,12 +4,12 @@ import React, { useEffect, useState } from "react";
 import { useDoctorPortalData } from "../hooks/useDoctorPortalData";
 import { apiFetch, getApiErrorMessage } from "@/lib/api";
 import { DoctorPortalHeader } from "./DoctorPortalHeader";
-import { EmptyState, LoadingSkeleton, UnavailableBanner } from "@/components/ui";
+import { EmptyState, LoadingSkeleton } from "@/components/ui";
 import { TestTube } from "lucide-react";
 import type { LabCatalogTestItem } from "../types/doctor.types";
 
 export function DoctorTestOrdersView() {
-  const { patients, overview, isLoading } = useDoctorPortalData();
+  const { patients, overview, isLoading } = useDoctorPortalData({ patients: true, overview: true });
   const [selectedPatient, setSelectedPatient] = useState("");
   const [saving, setSaving] = useState(false);
   const [catalog, setCatalog] = useState<LabCatalogTestItem[]>([]);

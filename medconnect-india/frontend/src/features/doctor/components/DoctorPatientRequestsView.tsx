@@ -10,7 +10,7 @@ import { Send } from "lucide-react";
 
 export function DoctorPatientRequestsView() {
   const searchParams = useSearchParams();
-  const { overview, labs, requests, isLoading, error, refresh } = useDoctorPortalData();
+  const { overview, labs, requests, isLoading, error, refresh } = useDoctorPortalData({ overview: true, labs: true, requests: true });
   const [patientIdInput, setPatientIdInput] = useState("");
   const [labIdInput, setLabIdInput] = useState("");
   const [scopeInput, setScopeInput] = useState<"FULL_HISTORY" | "SINGLE_ORDER">("FULL_HISTORY");
@@ -89,7 +89,7 @@ export function DoctorPatientRequestsView() {
               minLength={10}
               value={patientIdInput}
               onChange={(e) => setPatientIdInput(e.target.value)}
-              placeholder="MC-PAT-XXXX-XXXX"
+              placeholder="14-digit Health ID or legacy card ID"
               className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-xs text-[#172B36]"
             />
           </div>

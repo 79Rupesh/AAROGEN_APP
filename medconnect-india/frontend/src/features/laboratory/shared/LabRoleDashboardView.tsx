@@ -3,6 +3,9 @@
 import React from "react";
 import Link from "next/link";
 import { useLaboratoryData } from "../hooks/useLaboratoryData";
+import { useCallback } from "react";
+import { useScreenData } from "@/lib/use-screen-data";
+import { getLaboratoryMetrics } from "../services/laboratory.service";
 import { EmptyState, ErrorState, LoadingSkeleton, StatCard, StatusBadge } from "@/components/ui";
 import { ChevronRight, RefreshCw, ShieldCheck } from "lucide-react";
 import type { AppIconName } from "@/lib/icons";
@@ -24,8 +27,9 @@ export function LabRoleDashboardView({
   subtitle: string;
   quickLinks: LabQuickLink[];
 }) {
-  const { user, activeLab, patients, catalog, reagents, resources, qcLots, members, isLoading, error, refresh } =
-    useLaboratoryData();
+  const { user, activeLab, labId } = useLaboratoryData({});
+  const load = useCallback(() => getLaboratoryMetrics(labId!), [labId]);
+  const { data, isLoading, error, refresh } = useScreenData(labId && user ? user.id + ":" + labId : undefined, load);
 
   if (isLoading) {
     return (
@@ -84,17 +88,20 @@ export function LabRoleDashboardView({
       {/* Live Tenant KPIs */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="transition-transform hover:-translate-y-0.5">
-          <StatCard label="Lab Patients" value={patients.length} subtext="Tenant-isolated MRNs" iconName="users" tone="teal" />
+          <StatCard label="Lab Patients" value={data?.patientsCount ?? "—"} subtext="Registered MRNs" iconName="users" tone="teal" />
         </div>
         <div className="transition-transform hover:-translate-y-0.5">
-          <StatCard label="Test Catalog" value={catalog.length} subtext="Configured lab tests" iconName="testTube" tone="navy" />
+          <StatCard label="Test Catalog" value={data?.catalogCount ?? "—"} subtext="Configured lab tests" iconName="testTube" tone="navy" />
         </div>
-        <div className="transition-transform hover:-translate-y-0.5">
-          <StatCard label="Reagents & Equipment" value={reagents.length + resources.length} subtext={`${reagents.length} reagents · ${resources.length} analyzers`} iconName="package" tone="success" />
-        </div>
-        <div className="transition-transform hover:-translate-y-0.5">
-          <StatCard label="QC Lots & Staff" value={qcLots.length} subtext={`${members.length} active lab members`} iconName="shieldCheck" tone="warning" />
-        </div>
+        {data?.reagentsCount != null && data.resourcesCount != null && (
+          <StatCard label="Reagents & Equipment" value={data.reagentsCount + data.resourcesCount}
+            subtext={`${data.reagentsCount} reagents · ${data.resourcesCount} equipment records`} iconName="package" tone="success" />
+        )}
+        {data?.qcLotsCount != null && (
+          <StatCard label="QC Lots" value={data.qcLotsCount}
+            subtext={data.activeMembersCount === undefined ? undefined : `${data.activeMembersCount} active lab members`}
+            iconName="shieldCheck" tone="warning" />
+        )}
       </section>
 
       {/* Role Quick Actions */}

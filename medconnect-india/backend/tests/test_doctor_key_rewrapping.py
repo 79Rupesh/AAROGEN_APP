@@ -3,7 +3,7 @@ import hashlib
 import secrets
 import uuid
 import pytest
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from cryptography.exceptions import InvalidTag
 from httpx import AsyncClient
 from sqlalchemy import select
@@ -12,8 +12,7 @@ from app.core import crypto
 from app.core.database import AsyncSessionLocal, set_tenant_context
 from session_helpers import issue_test_token, enroll_doctor_key
 from app.core.security import hash_password
-from app.models.consent import ConsentGrant, ConsentScope, ConsentStatus
-from app.models.diagnostic import DiagnosticReport, OrderStatus, ReportKeyCapsule, ReportStatus, TestOrder
+from app.models.diagnostic import DiagnosticReport, OrderStatus, ReportKeyCapsule, ReportStatus, TestOrder as DiagnosticOrder
 from app.models.laboratory import Laboratory
 from app.models.patient import GlobalPatient, LabPatientRecord
 from app.models.user import User
@@ -55,7 +54,7 @@ async def test_patient_to_doctor_zero_knowledge_key_rewrapping_security(client: 
     # 2. Setup Lab A (2 orders), Lab B (1 order), Verified Synthetic Doctor, Unverified Doctor, Other Patient
     async with AsyncSessionLocal() as session:
         gp = (await session.execute(select(GlobalPatient).where(GlobalPatient.permanent_patient_id == pat_pid))).scalar_one()
-        other_gp = GlobalPatient(permanent_patient_id=f"MC-P-OTHER-{uid}", full_name="Other Patient")
+        other_gp = GlobalPatient(full_name="Other Patient")
         lab_a = Laboratory(name="ZK Lab A", code=f"ZLA-{uid.upper()}", license_number="LIC-ZLA", is_active=True)
         lab_b = Laboratory(name="ZK Lab B", code=f"ZLB-{uid.upper()}", license_number="LIC-ZLB", is_active=True)
         verified_doc = User(
@@ -85,8 +84,8 @@ async def test_patient_to_doctor_zero_knowledge_key_rewrapping_security(client: 
         lpr_a = LabPatientRecord(tenant_id=lab_a.id, global_patient_id=gp.id, lab_mrn=f"MRN-ZK1-{uid}", full_name_encrypted="enc:n", is_active=True)
         session.add(lpr_a)
         await session.flush()
-        ord_1 = TestOrder(tenant_id=lab_a.id, lab_patient_record_id=lpr_a.id, order_number=f"ORD-ZK1-{uid}", status=OrderStatus.COMPLETED)
-        ord_2 = TestOrder(tenant_id=lab_a.id, lab_patient_record_id=lpr_a.id, order_number=f"ORD-ZK2-{uid}", status=OrderStatus.COMPLETED)
+        ord_1 = DiagnosticOrder(tenant_id=lab_a.id, lab_patient_record_id=lpr_a.id, order_number=f"ORD-ZK1-{uid}", status=OrderStatus.COMPLETED)
+        ord_2 = DiagnosticOrder(tenant_id=lab_a.id, lab_patient_record_id=lpr_a.id, order_number=f"ORD-ZK2-{uid}", status=OrderStatus.COMPLETED)
         session.add_all([ord_1, ord_2])
         await session.flush()
 
@@ -126,7 +125,7 @@ async def test_patient_to_doctor_zero_knowledge_key_rewrapping_security(client: 
         lpr_b = LabPatientRecord(tenant_id=lab_b.id, global_patient_id=gp.id, lab_mrn=f"MRN-ZKB-{uid}", full_name_encrypted="enc:n", is_active=True)
         session.add(lpr_b)
         await session.flush()
-        ord_b = TestOrder(tenant_id=lab_b.id, lab_patient_record_id=lpr_b.id, order_number=f"ORD-ZKB-{uid}", status=OrderStatus.COMPLETED)
+        ord_b = DiagnosticOrder(tenant_id=lab_b.id, lab_patient_record_id=lpr_b.id, order_number=f"ORD-ZKB-{uid}", status=OrderStatus.COMPLETED)
         session.add(ord_b)
         await session.flush()
         rep_b_id = uuid.uuid4()
@@ -270,6 +269,26 @@ async def test_patient_to_doctor_zero_knowledge_key_rewrapping_security(client: 
     rot_res = await enroll_doctor_key(client, vdoc_h, vdoc_id, doc_priv2, doc_pub2)
     assert rot_res.status_code == 200 and rot_res.json()["key_version"] == 2
     assert (await client.get(f"/api/v1/doctors/reports/{rep1_id}/capsule", headers=vdoc_h)).status_code == 403
+
+    # The owner re-shares the original report under the existing consent to the new public key.
+    rotated = rot_res.json()
+    aad2 = crypto.build_doctor_capsule_aad(consent_id, gp_id, vdoc_id, rep1_id, 2, rotated["key_fingerprint"])
+    wrapped2 = crypto.wrap_dek_for_recipient(dek, doc_pub2, aad=aad2.encode())
+    shared = await client.post(f"/api/v1/consent/{consent_id}/capsules", headers=pat_h, json={"capsules": [{
+        "report_id": str(rep1_id), "doctor_key_id": rotated["id"], "doctor_key_version": 2,
+        "encrypted_dek": wrapped2["encrypted_dek"], "nonce": wrapped2["nonce"],
+        "ephemeral_public_key": wrapped2["ephemeral_public_key"], "aad_context": aad2,
+    }]})
+    assert shared.status_code == 200
+    reopened = await client.get(f"/api/v1/doctors/reports/{rep1_id}/capsule", headers=vdoc_h)
+    assert reopened.status_code == 200
+    after = reopened.json()
+    assert all(after[k] == bundle[k] for k in ("ciphertext", "nonce", "signature_ed25519", "content_sha256"))
+    cap2 = after["re_encrypted_key_capsule"]
+    assert cap2["doctor_key_version"] == 2
+    dek2 = crypto.unwrap_dek(cap2["encrypted_dek"], cap2["nonce"], cap2["ephemeral_public_key"],
+                             doc_priv2, aad=cap2["aad_context"].encode())
+    assert crypto.decrypt_aes_gcm(after["ciphertext"], after["nonce"], dek2) == pdf_bytes
 
     # Key revocation also denies capsule retrieval
     assert (await client.post("/api/v1/doctors/encryption-key/revoke", headers=vdoc_h)).status_code == 200

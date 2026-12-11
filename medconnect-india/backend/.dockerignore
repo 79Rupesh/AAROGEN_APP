@@ -15,4 +15,6 @@ htmlcov
 .idea
 *.db
 *.sqlite3
+data/
+tests/serve_browser_fixture.py
 infrastructure/test_pgdata

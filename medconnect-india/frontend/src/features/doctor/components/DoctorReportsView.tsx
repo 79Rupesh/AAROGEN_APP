@@ -12,7 +12,7 @@ import { Download, Eye, FileText, Search, ShieldAlert, ShieldCheck } from "lucid
 import type { DoctorVerifiedEnvelope } from "../types/doctor.types";
 
 export function DoctorReportsView() {
-  const { overview, reports, isLoading, error, refresh } = useDoctorPortalData();
+  const { overview, reports, isLoading, error, refresh } = useDoctorPortalData({ overview: true, reports: true });
   const [search, setSearch] = useState("");
   const [labFilter, setLabFilter] = useState("ALL");
   const [dateFilter, setDateFilter] = useState("");

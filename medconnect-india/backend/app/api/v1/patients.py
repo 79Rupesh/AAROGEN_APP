@@ -4,12 +4,13 @@ import json
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Request
 from sqlalchemy import select, or_, and_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.public_keys import public_vault_key
 from app.core.database import get_db, set_tenant_context
 from app.api.deps import TenantSecurityDependency, Permission, TenantContext, get_current_user
 from app.models.user import User
@@ -19,6 +20,7 @@ from app.models.diagnostic import (
     Sample,
     TestOrder,
     DiagnosticReport,
+    PathologistSigningKey,
     ReportKeyCapsule,
     ReportStatus,
     OrderStatus,
@@ -35,6 +37,7 @@ from app.schemas.patient import (
     KeyCapsuleSchema,
     DemoReportGenerateRequest,
     OTPRequestSchema,
+    OTPRequestResponse,
     OTPVerifySchema,
     PatientSelfRegister,
     PatientCardResponse,
@@ -43,8 +46,9 @@ from app.schemas.patient import (
     QRResolveRequest,
     QRResolveResponse,
 )
+from app.services.audit import record_audit_event
 from app.services.patient_id_service import PatientIDService
-from app.services.otp_service import OTPService, normalize_indian_mobile
+from app.services.otp_service import OTPFailure, OTPResult, OTPService, normalize_indian_mobile
 from app.core.security import hash_password, extract_client_ip
 from app.core.crypto import (
     compute_blind_index,
@@ -132,7 +136,7 @@ async def register_patient(
     global_patient: Optional[GlobalPatient] = None
     if data.permanent_patient_id:
         global_patient = await session.scalar(select(GlobalPatient).where(
-            GlobalPatient.permanent_patient_id == data.permanent_patient_id.strip().upper()).with_for_update())
+            PatientIDService.matches_reference(data.permanent_patient_id)).with_for_update())
         if not global_patient or (global_patient.full_name or "").strip().casefold() != data.full_name.strip().casefold():
             raise HTTPException(status_code=422, detail="Health ID and patient name do not match.")
     elif data.phone_number:
@@ -299,8 +303,14 @@ async def get_verified_patient_for_user(
     identifier = user.phone_number or user.email
     if not identifier:
         return None
-    blind_idx = compute_blind_index(identifier)
-    stmt = select(GlobalPatient).where(GlobalPatient.blind_index_phone == blind_idx)
+    try:
+        canonical = normalize_indian_mobile(identifier)
+    except ValueError:
+        canonical = identifier
+    blind_idx = compute_blind_index(canonical)
+    if user.is_phone_verified and create_if_absent:
+        await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key": blind_idx})
+    stmt = select(GlobalPatient).where(GlobalPatient.blind_index_phone.in_({blind_idx, compute_blind_index(identifier)}))
     res = await session.execute(stmt)
     gps = res.scalars().all()
 
@@ -349,7 +359,15 @@ async def update_patient_public_key(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Verified patient identity is required to register a public key."
         )
-    gp.patient_public_key = data.public_key
+    key = public_vault_key(data.public_key)
+    if key is None:
+        raise HTTPException(status_code=422, detail="Expected a Base64-encoded 32-byte X25519 public key.")
+    # Refresh the value under the row lock, including when ownership resolution
+    # already loaded this instance into the session.
+    await session.refresh(gp, with_for_update=True)
+    if data.create_only and gp.patient_public_key and public_vault_key(gp.patient_public_key) != key:
+        raise HTTPException(status_code=409, detail="A patient encryption key is already registered.")
+    gp.patient_public_key = key
 
     await session.commit()
     return {"message": "Public key registered successfully", "global_patient_id": str(gp.id)}
@@ -396,46 +414,36 @@ async def list_patient_reports(
     labs = labs_res.scalars().all()
 
     items = []
-    seen_reports = set()
-
     for lab in labs:
         await set_tenant_context(session, lab.id)
 
+        has_capsule = select(ReportKeyCapsule.id).where(
+            ReportKeyCapsule.report_id == DiagnosticReport.id,
+            ReportKeyCapsule.recipient_type == "PATIENT",
+        ).exists()
         query = (
-            select(DiagnosticReport, TestOrder, ReportKeyCapsule)
+            select(DiagnosticReport.id, DiagnosticReport.order_id, DiagnosticReport.signed_at,
+                   DiagnosticReport.status, TestOrder.order_number, has_capsule.label("has_capsule"))
             .join(TestOrder, DiagnosticReport.order_id == TestOrder.id)
             .join(LabPatientRecord, TestOrder.lab_patient_record_id == LabPatientRecord.id)
-            .outerjoin(
-                ReportKeyCapsule,
-                (ReportKeyCapsule.report_id == DiagnosticReport.id) &
-                (ReportKeyCapsule.recipient_type == "PATIENT")
-            )
             .where(LabPatientRecord.global_patient_id == gp.id)
-            .order_by(DiagnosticReport.signed_at.desc())
         )
-        res = await session.execute(query)
-        rows = res.all()
-
-        for report, order, capsule in rows:
-            if report.id in seen_reports:
-                continue
-            seen_reports.add(report.id)
-
+        for report in await session.execute(query):
             items.append(
                 PatientReportListItem(
                     report_id=report.id,
-                    order_id=order.id,
-                    tenant_id=report.tenant_id,
+                    order_id=report.order_id,
+                    tenant_id=lab.id,
                     report_number=f"REP-{report.id.hex[:8].upper()}",
-                    test_title=f"Order {order.order_number}",
+                    test_title=f"Order {report.order_number}",
                     laboratory_name=lab.name,
                     reported_at=report.signed_at,
                     status=report.status.value if hasattr(report.status, "value") else str(report.status),
-                    has_patient_capsule=capsule is not None
+                    has_patient_capsule=report.has_capsule
                 )
             )
 
-    return items
+    return sorted(items, key=lambda report: report.reported_at, reverse=True)
 
 
 @router.get(
@@ -553,9 +561,20 @@ async def get_encrypted_report(
     # Verify signer public key provenance against trusted User registry if registered
     signer_user = await session.get(User, target_report.signer_user_id)
     payload_pub_hex = payload.get("signer_public_key_hex") or ""
+    signer_key_status = None
     if target_report.s3_storage_key.startswith("db:"):
         # This envelope was authenticated against the tenant's active key at release.
         trusted_pub_hex = payload_pub_hex
+        signer_key_status = await session.scalar(
+            select(PathologistSigningKey.status)
+            .where(
+                PathologistSigningKey.laboratory_id == target_lab.id,
+                PathologistSigningKey.user_id == target_report.signer_user_id,
+                PathologistSigningKey.public_key_hex == trusted_pub_hex,
+            )
+            .order_by(PathologistSigningKey.key_version.desc())
+            .limit(1)
+        )
     elif signer_user and signer_user.ed25519_public_key_hex:
         if payload_pub_hex and payload_pub_hex != signer_user.ed25519_public_key_hex:
             raise HTTPException(
@@ -589,7 +608,9 @@ async def get_encrypted_report(
         signature_ed25519=target_report.signature_ed25519,
         signer_public_key_hex=trusted_pub_hex,
         metadata_payload=metadata_payload,
-        reported_at=target_report.signed_at
+        reported_at=target_report.signed_at,
+        report_version=target_report.version,
+        signer_key_status=signer_key_status,
     )
 
 
@@ -622,10 +643,16 @@ async def demo_generate_encrypted_report(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Verified patient identity is required."
         )
+    recipient_pub_b64 = public_vault_key(gp.patient_public_key)
     if data.patient_x25519_public_b64:
-        gp.patient_public_key = data.patient_x25519_public_b64
-
-    recipient_pub_b64 = data.patient_x25519_public_b64 or gp.patient_public_key
+        supplied = public_vault_key(data.patient_x25519_public_b64)
+        if not supplied:
+            raise HTTPException(status_code=422, detail="Invalid patient public key.")
+        if gp.patient_public_key and supplied != recipient_pub_b64:
+            raise HTTPException(status_code=409, detail="Use the enrolled key to generate a demo report.")
+        if not gp.patient_public_key:
+            gp.patient_public_key = supplied
+        recipient_pub_b64 = supplied
     if not recipient_pub_b64:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -795,13 +822,33 @@ async def demo_generate_encrypted_report(
 # PHASE 5: PATIENT IDENTITY, MOBILE OTP, RECOVERY & DIGITAL CARD APIS
 # =========================================================================
 
+def require_otp_success(result: OTPResult) -> None:
+    if result.failure is None:
+        return
+    code = {
+        OTPFailure.COOLDOWN: 429,
+        OTPFailure.THROTTLED: 429,
+        OTPFailure.UNAVAILABLE: 503,
+        OTPFailure.DELIVERY: 503,
+    }.get(result.failure, 400)
+    headers = {"X-Aarogen-Error-Code": result.failure.value}
+    if result.retry_after is not None:
+        headers["Retry-After"] = str(result.retry_after)
+    raise HTTPException(status_code=code, detail=result.message, headers=headers)
+
+
 @router.post(
     "/otp/request",
+    response_model=OTPRequestResponse,
+    responses={429: {"description": "Request limit or resend cooldown"},
+               503: {"description": "Request or delivery acceptance unavailable"}},
+    description="Recovery uses the same successful acknowledgement and resend cooldown for registered and unknown numbers.",
     summary="Request a 6-digit verification OTP for registration, recovery, or consent"
 )
 async def request_mobile_otp(
     request: Request,
     data: OTPRequestSchema,
+    background_tasks: BackgroundTasks,
     session: AsyncSession = Depends(get_db)
 ):
     """Generates and dispatches a 6-digit cryptographic OTP.
@@ -814,24 +861,22 @@ async def request_mobile_otp(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
 
     # Anti-enumeration check for recovery: only dispatch if account actually exists
+    deliver = True
     if data.purpose == "ID_RECOVERY":
         blind_idx = compute_blind_index(norm_phone)
-        stmt = select(GlobalPatient).where(GlobalPatient.blind_index_phone == blind_idx)
-        res = await session.execute(stmt)
-        gp = res.scalars().first()
-        if not gp or not gp.permanent_patient_id:
-            # Generic response to prevent phone enumeration
-            return {
-                "success": True,
-                "message": "If this mobile number is registered with MedConnect India, a verification code has been dispatched."
-            }
+        stmt = select(GlobalPatient.id).where(GlobalPatient.blind_index_phone == blind_idx,
+                                             GlobalPatient.permanent_patient_id.is_not(None)).limit(1)
+        deliver = bool(await session.scalar(stmt))
 
     client_ip = extract_client_ip(request)
-    success, msg = await OTPService.request_otp(norm_phone, data.purpose, session, client_ip=client_ip)
-    if not success:
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=msg)
-
-    return {"success": True, "message": msg}
+    result = await OTPService.request_otp(
+        norm_phone, data.purpose, session, client_ip=client_ip, deliver=deliver,
+        defer=background_tasks.add_task if data.purpose == "ID_RECOVERY" else None,
+    )
+    require_otp_success(result)
+    message = ("If this mobile number is registered, check your SMS for a verification code."
+               if data.purpose == "ID_RECOVERY" else result.message)
+    return OTPRequestResponse(message=message, resend_after_seconds=settings.OTP_RESEND_COOLDOWN_SECONDS)
 
 
 @router.post(
@@ -848,33 +893,34 @@ async def verify_mobile_otp(
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
 
-    success, msg = await OTPService.verify_otp(norm_phone, data.otp_code, data.purpose, session)
-    if not success:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
-
-    return {"success": True, "message": msg}
+    result = await OTPService.verify_otp(norm_phone, data.otp_code, data.purpose, session)
+    require_otp_success(result)
+    return {"success": True, "message": result.message}
 
 
 @router.post(
     "/register",
     response_model=PatientCardResponse,
     status_code=status.HTTP_201_CREATED,
+    responses={
+        409: {"description": "Existing account or unresolved patient match requires verification"},
+        503: {"description": "Temporary failure to allocate a unique Health ID"},
+    },
     summary="Register a new patient, verify mobile OTP, and issue a permanent Patient ID"
 )
 async def register_patient_with_id(
     data: PatientSelfRegister,
+    request: Request,
     session: AsyncSession = Depends(get_db)
 ) -> PatientCardResponse:
-    """Enforces atomic OTP verification, generates a 128-bit permanent Patient ID, and issues the Digital Card."""
+    """Verify the registration OTP and issue the permanent numeric card for this identity."""
     try:
         norm_phone = normalize_indian_mobile(data.phone_number)
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
 
     # 1. Verify OTP atomically for REGISTRATION
-    otp_ok, otp_msg = await OTPService.verify_otp(norm_phone, data.otp_code, "REGISTRATION", session)
-    if not otp_ok:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=otp_msg)
+    require_otp_success(await OTPService.verify_otp(norm_phone, data.otp_code, "REGISTRATION", session))
 
     blind_idx = compute_blind_index(norm_phone)
     now = datetime.now(timezone.utc)
@@ -882,8 +928,10 @@ async def register_patient_with_id(
     if data.email and await session.scalar(select(User.id).where(User.email == data.email.lower())):
         raise HTTPException(status_code=409, detail="Email already registered. Sign in with your existing account.")
 
+    # Serialize identity decisions with laboratory intake for the same verified number.
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key": blind_idx})
     # 2. Check for existing patient registration under this verified phone
-    stmt = select(GlobalPatient).where(GlobalPatient.blind_index_phone == blind_idx)
+    stmt = select(GlobalPatient).where(GlobalPatient.blind_index_phone == blind_idx).with_for_update()
     res = await session.execute(stmt)
     existing_patients = res.scalars().all()
 
@@ -907,34 +955,22 @@ async def register_patient_with_id(
             qr_payload=qr_payload
         )
 
-    # 3. Generate permanent Patient ID with collision retry loop
-    permanent_id = None
-    for _ in range(5):
-        candidate_id = PatientIDService.generate_permanent_patient_id()
-        chk = await session.execute(select(GlobalPatient).where(GlobalPatient.permanent_patient_id == candidate_id))
-        if not chk.scalar_one_or_none():
-            permanent_id = candidate_id
-            break
-
-    if not permanent_id:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to generate unique permanent patient identifier. Please try again."
-        )
-
-    # 4. Create new GlobalPatient record (supports family sharing & recycled SIM isolation)
-    if matched_gp and matched_gp.birth_year and data.birth_year == matched_gp.birth_year:
+    if matched_gp:
+        # A shared/recycled phone and matching name alone cannot claim a lab record.
+        if not matched_gp.birth_year or data.birth_year != matched_gp.birth_year:
+            raise HTTPException(409, "Laboratory identity verification is required before issuing this card.")
         gp = matched_gp
     else:
         gp = GlobalPatient(blind_index_phone=blind_idx, full_name=data.full_name.strip(), birth_year=data.birth_year)
         session.add(gp)
-    gp.permanent_patient_id = permanent_id
+    await PatientIDService.issue(gp, session)
     gp.is_mobile_verified = True
     gp.card_issued_at = now
     gp.card_status = "ACTIVE"
     await session.flush()
 
     # 5. Create User login credentials if email and password provided, bound to verified GlobalPatient
+    new_user = None
     if data.email and data.password:
         new_user = User(
             email=data.email.strip().lower(),
@@ -949,6 +985,10 @@ async def register_patient_with_id(
         session.add(new_user)
 
     try:
+        if new_user is not None:
+            await session.flush()
+            await record_audit_event(session, "PATIENT_ACCOUNT_VERIFIED", user_id=new_user.id,
+                                     ip_address=extract_client_ip(request), user_agent=request.headers.get("user-agent"))
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
@@ -970,6 +1010,8 @@ async def register_patient_with_id(
 @router.get(
     "/card",
     response_model=PatientCardResponse,
+    responses={403: {"description": "Patient identity cannot be linked to this account"},
+               503: {"description": "Temporary failure to allocate a unique Health ID"}},
     summary="Fetch the authenticated patient's Digital Card and verified QR payload"
 )
 async def get_patient_digital_card(
@@ -984,18 +1026,13 @@ async def get_patient_digital_card(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Verified patient identity is required to access a Digital Patient Card."
         )
-    if not gp.permanent_patient_id:
-        # Generate permanent ID if missing
-        gp.permanent_patient_id = PatientIDService.generate_permanent_patient_id()
-        if not gp.card_issued_at:
-            gp.card_issued_at = datetime.now(timezone.utc)
-        if not gp.full_name:
-            gp.full_name = current_user.full_name
-        await session.commit()
-        await session.refresh(gp)
-    elif current_user.global_patient_id != gp.id:
-        current_user.global_patient_id = gp.id
-        await session.commit()
+    await PatientIDService.issue(gp, session, user_id=current_user.id)
+    if not gp.card_issued_at:
+        gp.card_issued_at = datetime.now(timezone.utc)
+    if not gp.full_name:
+        gp.full_name = current_user.full_name
+    current_user.global_patient_id = gp.id
+    await session.commit()
 
     qr_payload = PatientIDService.generate_qr_payload(gp.permanent_patient_id, gp.full_name or current_user.full_name)
     return PatientCardResponse(
@@ -1010,6 +1047,8 @@ async def get_patient_digital_card(
 @router.post(
     "/recover",
     response_model=PatientRecoveryResponse,
+    description="A valid recovery OTP is single use. Supply all known challenges together. "
+                "If another challenge is required, submit it with a fresh OTP.",
     summary="Recover an existing permanent Patient ID using verified mobile OTP"
 )
 async def recover_patient_id(
@@ -1054,9 +1093,7 @@ async def recover_patient_id(
             )
 
     # 1. Verify OTP atomically for ID_RECOVERY
-    otp_ok, otp_msg = await OTPService.verify_otp(norm_phone, data.otp_code, "ID_RECOVERY", session)
-    if not otp_ok:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=otp_msg)
+    require_otp_success(await OTPService.verify_otp(norm_phone, data.otp_code, "ID_RECOVERY", session))
 
     # 2. Recycled SIM Secondary Demographic Challenge Policy
     # If the user did not provide legal_name_challenge or birth_year_challenge, challenge them.
@@ -1086,14 +1123,9 @@ async def recover_patient_id(
                 if clean_challenge == clean_rec:
                     matched_records.append(rec)
 
-    # If birth_year_challenge is also provided, filter candidate records
     if data.birth_year_challenge:
-        if matched_records:
-            matched_records = [r for r in matched_records if r.birth_year == data.birth_year_challenge]
-        else:
-            for rec in records:
-                if rec.birth_year and rec.birth_year == data.birth_year_challenge:
-                    matched_records.append(rec)
+        candidates = matched_records if data.legal_name_challenge else records
+        matched_records = [rec for rec in candidates if rec.birth_year == data.birth_year_challenge]
 
     # 5. Handle Ambiguity (Multiple accounts matching on the same phone)
     if len(matched_records) > 1:
@@ -1123,15 +1155,15 @@ async def recover_patient_id(
 
     # 6. If challenge failed (0 matches) or no account exists:
     if len(matched_records) == 0 or not matched_records[0].permanent_patient_id:
-        fallback_id = records[0].id if records else uuid.uuid4()
-        audit_failed = PatientRecoveryEvent(
-            global_patient_id=fallback_id,
-            event_type="SUSPECTED_RECYCLED_SIM_CHALLENGE_FAILED",
-            ip_address=client_ip,
-            user_agent=user_agent,
-            status="FAILED"
-        )
-        session.add(audit_failed)
+        if records:
+            session.add(PatientRecoveryEvent(
+                global_patient_id=records[0].id,
+                event_type="SUSPECTED_RECYCLED_SIM_CHALLENGE_FAILED",
+                ip_address=client_ip, user_agent=user_agent, status="FAILED",
+            ))
+        else:
+            await record_audit_event(session, "HEALTH_ID_RECOVERY_UNMATCHED",
+                                     ip_address=client_ip, user_agent=user_agent)
         await session.commit()
 
         return PatientRecoveryResponse(
@@ -1208,7 +1240,7 @@ async def resolve_patient_qr(
             detail="Malformed or invalid MedConnect QR payload: checksum validation failed."
         )
 
-    stmt = select(GlobalPatient).where(GlobalPatient.permanent_patient_id == pid)
+    stmt = select(GlobalPatient).where(PatientIDService.matches_reference(pid))
     res = await session.execute(stmt)
     gp = res.scalar_one_or_none()
 

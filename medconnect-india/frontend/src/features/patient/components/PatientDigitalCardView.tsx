@@ -9,7 +9,7 @@ import { EmptyState, ErrorState, LoadingSkeleton } from "@/components/ui";
 import { ShieldCheck } from "lucide-react";
 
 export function PatientDigitalCardView() {
-  const { user, card, isLoading, error, refresh } = usePatientPortalData();
+  const { user, card, isLoading, error, refresh } = usePatientPortalData({ card: true });
 
   if (isLoading) return <LoadingSkeleton rows={5} />;
   if (error) return <ErrorState title="Unable to load Digital Health Card" message={error} onRetry={refresh} />;

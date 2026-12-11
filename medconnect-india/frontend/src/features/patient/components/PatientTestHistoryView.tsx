@@ -18,7 +18,7 @@ interface TrackedSample {
 }
 
 export function PatientTestHistoryView() {
-  const { reports, isLoading, error, refresh } = usePatientPortalData();
+  const { reports, isLoading, error, refresh } = usePatientPortalData({ reports: true });
   const [search, setSearch] = useState("");
   const [labFilter, setLabFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");

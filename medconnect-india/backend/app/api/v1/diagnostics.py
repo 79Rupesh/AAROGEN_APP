@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import Query, APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -47,6 +47,29 @@ from app.services.audit import record_audit_event
 from app.core.crypto import verify_report_ed25519, wrap_tenant_dek
 
 router = APIRouter()
+
+
+class AssignedBookingContext(TenantContext):
+    """Internal context supplied after branch-scoped booking authorization."""
+
+
+async def require_legacy_order(session, context, *, order_id=None, result_ids=None):
+    if isinstance(context, AssignedBookingContext):
+        return
+    if not await session.scalar(text("SELECT to_regclass('branch_sandbox.branch_record_origins') IS NOT NULL")):
+        return
+    protected = await session.scalar(text("""
+        SELECT EXISTS (
+          SELECT FROM branch_sandbox.branch_record_origins o
+          WHERE o.laboratory_id=:lab AND o.record_type='ORDER'
+          AND (o.record_id=CAST(:order AS uuid) OR EXISTS (
+            SELECT FROM test_results r WHERE r.tenant_id=o.laboratory_id AND r.order_id=o.record_id
+            AND r.id=ANY(CAST(:results AS uuid[]))
+          ))
+        )
+    """), {"lab": context.laboratory_id, "order": order_id, "results": result_ids or []})
+    if protected:
+        raise HTTPException(403, "Use the assigned branch clinical workflow for this order.")
 
 
 # ----------------- TEST CATALOG -----------------
@@ -158,7 +181,9 @@ async def create_order(
     return await place_order(session, laboratory_id, data)
 
 
-async def place_order(session: AsyncSession, laboratory_id: uuid.UUID, data: OrderCreate, order_id: uuid.UUID | None = None) -> OrderResponse:
+async def place_order(session: AsyncSession, laboratory_id: uuid.UUID, data: OrderCreate,
+                      order_id: uuid.UUID | None = None, *, confirmed_items: list[dict] | None = None,
+                      collection_fee: Decimal = Decimal("0"), commit: bool = True) -> OrderResponse:
     """Place an order inside the caller's authorized tenant transaction."""
     # Verify patient belongs to this tenant
     p_stmt = select(LabPatientRecord).where(LabPatientRecord.id == data.lab_patient_record_id)
@@ -179,13 +204,24 @@ async def place_order(session: AsyncSession, laboratory_id: uuid.UUID, data: Ord
             detail={"message": "One or more requested tests are unavailable for this laboratory", "invalid_test_codes": unknown_codes},
         )
 
+    if confirmed_items is None:
+        booked_items = [{"code": code, "name": catalog_by_code[code].name, "price": str(catalog_by_code[code].price)}
+                        for code in requested_codes]
+    else:
+        if [i["code"] for i in confirmed_items] != requested_codes or any(
+            (catalog_by_code[i["code"]].component_codes or [i["code"]]) != i["components"] for i in confirmed_items
+        ):
+            raise HTTPException(409, "The booked package has changed. Review the appointment before intake.")
+        booked_items = [{k: i[k] for k in ("code", "name", "price")} for i in confirmed_items]
+        if collection_fee:
+            booked_items.append({"code": "@HOME", "name": "Home collection", "price": str(collection_fee)})
     order_num = f"ORD-{uuid.uuid4().hex[:8].upper()}"
     order = TestOrder(
         id=order_id or uuid.uuid4(),
         tenant_id=laboratory_id,
         lab_patient_record_id=patient.id,
         order_number=order_num,
-        booked_items=[{"code": code, "name": catalog_by_code[code].name, "price": str(catalog_by_code[code].price)} for code in requested_codes],
+        booked_items=booked_items,
         referring_doctor=data.referring_doctor,
         clinical_notes_encrypted=json.dumps(wrap_tenant_dek(data.clinical_notes.encode(), laboratory_id)) if data.clinical_notes else None,
         status=OrderStatus.PENDING
@@ -239,7 +275,10 @@ async def place_order(session: AsyncSession, laboratory_id: uuid.UUID, data: Ord
         session.add(result_item)
         created_results.append(result_item)
 
-    await session.commit()
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
 
     return OrderResponse(
         id=order.id,
@@ -272,6 +311,7 @@ async def collect_sample(
     if not sample:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sample barcode not found")
 
+    await require_legacy_order(session, context, order_id=sample.order_id)
     if sample.status != SampleStatus.ORDERED:
         raise HTTPException(status_code=409, detail="Sample has already been collected or closed.")
     sample.status = SampleStatus.COLLECTED
@@ -295,6 +335,7 @@ async def receive_sample(laboratory_id: uuid.UUID, barcode: str,
     sample = await session.scalar(select(Sample).where(Sample.barcode == barcode.strip().upper()).with_for_update())
     if not sample:
         raise HTTPException(status_code=404, detail="Sample barcode not found")
+    await require_legacy_order(session, context, order_id=sample.order_id)
     if sample.status != SampleStatus.COLLECTED:
         raise HTTPException(status_code=409, detail="Only a collected sample can be received.")
     sample.status = SampleStatus.RECEIVED_LAB
@@ -315,6 +356,7 @@ async def reject_sample(laboratory_id: uuid.UUID, barcode: str, data: RejectSamp
     sample = await db.scalar(select(Sample).where(Sample.barcode==barcode.strip().upper()).with_for_update())
     if not sample:
         raise HTTPException(404,"Sample not found.")
+    await require_legacy_order(db, ctx, order_id=sample.order_id)
     order = await db.get(TestOrder,sample.order_id,with_for_update=True)
     if order.status==OrderStatus.COMPLETED or sample.status not in (SampleStatus.COLLECTED,SampleStatus.RECEIVED_LAB):
         raise HTTPException(409,"Only collected, unreleased samples can be rejected.")
@@ -382,6 +424,7 @@ async def ingest_machine_result(
     if not sample:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No sample matching barcode {data.barcode}")
 
+    await require_legacy_order(session, context, order_id=sample.order_id)
     order = await session.get(TestOrder, sample.order_id, with_for_update=True)
     if not order or order.status == OrderStatus.COMPLETED:
         raise HTTPException(status_code=409, detail="Order has been closed.")
@@ -481,6 +524,7 @@ async def technician_review_results(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db)
 ):
+    await require_legacy_order(session, context, result_ids=data.result_ids)
     stmt = update(TestResult).where(
         TestResult.raw_machine_value.is_not(None),
         TestResult.id.in_(data.result_ids),
@@ -508,6 +552,7 @@ async def pathologist_verify_results(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db)
 ):
+    await require_legacy_order(session, context, result_ids=data.result_ids)
     now = datetime.now(timezone.utc)
     for res_id in sorted(set(data.result_ids)):
         r_stmt = select(TestResult).where(TestResult.id == res_id).with_for_update().options(selectinload(TestResult.order))
@@ -616,6 +661,7 @@ async def clear_draft(laboratory_id: uuid.UUID,result_id: uuid.UUID,data:ClearDr
     result=await db.get(TestResult,result_id,with_for_update=True)
     if not result:
         raise HTTPException(404,"Result not found.")
+    await require_legacy_order(db, ctx, order_id=result.order_id)
     if result.status!=ResultStatus.RAW_MACHINE_UNVERIFIED:
         raise HTTPException(409,"Only unreviewed drafts can be cleared.")
     result.raw_machine_value=None
@@ -634,29 +680,57 @@ async def clear_draft(laboratory_id: uuid.UUID,result_id: uuid.UUID,data:ClearDr
 async def verified_pdf(laboratory_id: uuid.UUID, order_id: uuid.UUID,
                        ctx: TenantContext = Depends(TenantSecurityDependency(Permission.SIGN_REPORT)),
                        user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    await require_legacy_order(db, ctx, order_id=order_id)
+    response = await render_verified_pdf(laboratory_id, order_id, user, db)
+    await record_audit_event(db,"VERIFIED_PDF_PREPARED",user_id=user.id,laboratory_id=laboratory_id,details={"order":str(order_id)})
+    await db.commit()
+    return response
+
+
+async def render_verified_pdf(laboratory_id, order_id, user, db, *, branch_name=None, version=None):
     from io import BytesIO
     from xml.sax.saxutils import escape
     from reportlab.lib.styles import getSampleStyleSheet
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table
     from fastapi.responses import Response
     from app.models.laboratory import Laboratory
-    row = (await db.execute(select(TestOrder,LabPatientRecord,GlobalPatient.full_name)
+    row = (await db.execute(select(TestOrder,LabPatientRecord,GlobalPatient.full_name,GlobalPatient.permanent_patient_id)
             .join(LabPatientRecord, TestOrder.lab_patient_record_id==LabPatientRecord.id)
             .outerjoin(GlobalPatient, LabPatientRecord.global_patient_id==GlobalPatient.id)
             .where(TestOrder.id==order_id))).first()
     if not row:
         raise HTTPException(404,"Order not found.")
-    results=(await db.scalars(select(TestResult).where(TestResult.order_id==order_id).order_by(TestResult.parameter_code))).all()
+    results=(await db.scalars(select(TestResult).where(TestResult.order_id==order_id).order_by(TestResult.parameter_code,TestResult.id))).all()
     if not results or any(r.status!=ResultStatus.PATHOLOGIST_VERIFIED for r in results):
         raise HTTPException(409,"All results require pathologist verification.")
     lab=await db.get(Laboratory,laboratory_id)
     styles=getSampleStyleSheet()
     def para(value,style="Normal"):
         return Paragraph(escape(str(value or "")),styles[style])
-    order,record,name=row
+    order,record,name,health_id=row
     story=[para(lab.name,"Title"),para("Diagnostic laboratory report","Heading1"),para(order.order_number),
            para(f"{name or ''} · MRN {record.lab_mrn}"),para("Prepared for release by "+user.full_name),Spacer(1,16)]
     table=[[para(label,"Heading4") for label in ("Test","Result","Unit","Flag")]]
+    if branch_name is not None:
+        samples = (await db.scalars(select(Sample).where(
+            Sample.order_id == order.id,
+            Sample.id.in_([r.sample_id for r in results]),
+        ).order_by(Sample.barcode))).all()
+        if not health_id or {s.id for s in samples} != {r.sample_id for r in results}:
+            raise HTTPException(409,"Verified patient and sample provenance required")
+        if any(s.status != SampleStatus.RECEIVED_LAB or not s.collected_at for s in samples):
+            raise HTTPException(409,"Collected and received specimens required")
+        report_date = max(r.verified_at for r in results if r.verified_at).date() if all(r.verified_at for r in results) else None
+        story.extend([para(f"Health ID: {health_id}"),para(f"Branch: {branch_name}"),para(f"Report version: {version}")])
+        if report_date:
+            story.append(para(f"Report date (clinical verification): {report_date.isoformat()}"))
+        for sample in samples:
+            story.append(para(f"Sample {sample.barcode} · {sample.specimen_type} · Collected {sample.collected_at.isoformat()}"))
+        for result in results:
+            verifier=await db.get(User,result.verified_by_id)
+            if not verifier or not result.verified_at:
+                raise HTTPException(409,"Verified result provenance required")
+            story.append(para(f"{result.parameter_code} verified by {verifier.full_name} at {result.verified_at.isoformat()}"))
     for result in results:
         table.append([para(result.parameter_name),para(result.clinical_value),para(result.unit),para(result.flag.value)])
     story.append(Table(table,colWidths=[165,105,65,100],repeatRows=1))
@@ -667,9 +741,7 @@ async def verified_pdf(laboratory_id: uuid.UUID, order_id: uuid.UUID,
         if result.profile_code or result.entry_remark:
             story.append(para(f"{result.parameter_name} · {result.profile_code or ''} · {result.entry_remark or ''}"))
     out=BytesIO()
-    SimpleDocTemplate(out,title="Diagnostic laboratory report").build(story)
-    await record_audit_event(db,"VERIFIED_PDF_PREPARED",user_id=user.id,laboratory_id=laboratory_id,details={"order":str(order_id)})
-    await db.commit()
+    SimpleDocTemplate(out,title="Diagnostic laboratory report",invariant=1).build(story)
     return Response(out.getvalue(),media_type="application/pdf")
 
 
@@ -686,6 +758,13 @@ async def sign_diagnostic_report(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db)
 ) -> ReportResponse:
+    await require_legacy_order(session, context, order_id=data.order_id)
+    report = await persist_signed_report(laboratory_id,data,current_user,session)
+    await session.commit()
+    return report
+
+
+async def persist_signed_report(laboratory_id, data, current_user, session):
     order = await session.get(TestOrder, data.order_id, with_for_update=True)
     if not order:
         raise HTTPException(status_code=404, detail="Order unavailable in this laboratory")
@@ -747,7 +826,7 @@ async def sign_diagnostic_report(
         .where(TestOrder.id == data.order_id)
         .values(status=OrderStatus.COMPLETED)
     )
-    await session.commit()
+    await session.flush()
     return report
 
 
@@ -770,6 +849,12 @@ async def enroll_pathologist_signing_key(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db)
 ):
+    enrolled = await persist_signing_key(laboratory_id, data, current_user, session)
+    await session.commit()
+    return enrolled
+
+
+async def persist_signing_key(laboratory_id, data, current_user, session):
     # 1. Verify target user is an active PATHOLOGIST in this laboratory
     mem_res = await session.execute(
         select(LaboratoryMembership).where(
@@ -836,7 +921,6 @@ async def enroll_pathologist_signing_key(
         laboratory_id=laboratory_id,
         details={"pathologist_user_id": str(data.pathologist_user_id), "key_version": next_version}
     )
-    await session.commit()
     return {"id": str(new_key.id), "key_version": next_version, "status": "ACTIVE", "public_key_hex": pub_hex}
 
 

@@ -1,0 +1,3 @@
+# LAB-002 · lab discovery
+
+The public directory filters independently approved labs by verification expiry, active laboratory, active branch and verified site. The fixture custodian supplies synthetic eligibility. Owners publish address, contact and schedule fields. One query accepts names, district, city, PIN, address, active test or package. Results are paginated and the date-specific catalog is read in the corresponding tenant context. Optional device coordinates require a user gesture. Distance is approximate great-circle distance and omitted when coordinates are unavailable. Directory search does a bounded-memory scan and still needs a large-directory performance benchmark.
