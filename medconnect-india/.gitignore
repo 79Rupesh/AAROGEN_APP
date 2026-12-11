@@ -35,11 +35,36 @@ ENV/
 *.pem
 *.key
 *.crt
+*.p12
+*.jks
+*.keystore
+*.pfx
 
 # Database, Runtime Storage & Logs
 test_pgdata/
+pgdata*/
+postgres_data/
 backend/data/
+*.dump
+*.pgdump
+*.sqlite
+*.db
 *.log
+
+# Flutter / Android
+.dart_tool/
+.gradle/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.apk
+*.aab
+
+# Python caches
+.mypy_cache/
+.ruff_cache/
+
+# Accidental OS/Tool directories
+%SystemDrive%/
 
 # Node / Next.js / TypeScript / Playwright
 node_modules/
