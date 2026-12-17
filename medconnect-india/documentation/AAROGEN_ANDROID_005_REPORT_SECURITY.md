@@ -1,0 +1,9 @@
+# ANDROID-005 | Documents, signing and confidentiality
+
+Laboratory release uses backend/app/booking/release.py and existing diagnostics and cryptographic services. A live, named VERIFY assignment, branch and on-site workstation evidence, current professional credentials, step-up, technical review and current QC decisions are separate requirements. The service regenerates the verified PDF, checks the expected digest and recipient, verifies the laboratory signature and commits the encrypted envelope, key capsule, evidence and audit as one release. No Android laboratory key enrollment, signing or release button is provided.
+
+The TEST ONLY Chromium harness uses a separately authorized workstation session. The patient unlocks the compatible vault. The released laboratory PDF is checked using SHA-256 and Ed25519. The doctor receives a separate recipient authorization under a patient grant. Consent revocation denies subsequent access. This cannot recall a copy already decrypted outside the service. No public report URL is used.
+
+Doctor prescriptions use separate doctor keys and a different trust model. backend/app/api/v1/clinical_004.py checks key enrollment proof, signing payload and the signed version. It stores encrypted documents with server-controlled decryption for authorized requests. apps/android/lib/features/patient/clinical_records.dart checks metadata, digest, public key and signature before rendering. This is storage encryption with authenticated delivery. The server can decrypt the record. The public key is bound to the authenticated response and is not an independently attested external PKI.
+
+Android uses the private PDF viewer and temporary bytes. Release evidence, tamper and disposal tests are identified separately in [acceptance](AAROGEN_ANDROID_005_E2E_REPORT.md). Secure memory erasure of all platform copies, production KMS custody, independent key trust and report amendment governance have not been certified.

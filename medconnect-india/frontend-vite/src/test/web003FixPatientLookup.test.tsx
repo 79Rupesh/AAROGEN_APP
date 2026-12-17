@@ -53,6 +53,9 @@ describe("WEB-003-FIX Doctor Patient Lookup & Consent Hardening", () => {
     const user = userEvent.setup();
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
+      if (url.endsWith("/auth/mfa/status")) return Promise.resolve(Response.json({
+        enabled: true, verified: true, expires_at: new Date(Date.now() + 900000).toISOString(),
+      }));
       if (url.endsWith("/doctors/laboratories")) {
         return Promise.resolve(
           new Response(
@@ -94,6 +97,9 @@ describe("WEB-003-FIX Doctor Patient Lookup & Consent Hardening", () => {
 
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url = String(input);
+      if (url.endsWith("/auth/mfa/status")) return Promise.resolve(Response.json({
+        enabled: true, verified: true, expires_at: new Date(Date.now() + 900000).toISOString(),
+      }));
       if (url.endsWith("/doctors/laboratories")) {
         return Promise.resolve(
           new Response(
@@ -146,6 +152,9 @@ describe("WEB-003-FIX Doctor Patient Lookup & Consent Hardening", () => {
 
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
+      if (url.endsWith("/auth/mfa/status")) return Promise.resolve(Response.json({
+        enabled: true, verified: true, expires_at: new Date(Date.now() + 900000).toISOString(),
+      }));
       if (scenario === "forbidden" && url.endsWith("/doctors/patients")) {
         return Promise.resolve(
           new Response(

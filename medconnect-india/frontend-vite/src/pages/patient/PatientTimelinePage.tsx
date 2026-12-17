@@ -77,7 +77,7 @@ export function PatientTimelinePage() {
               category: "LAB_REPORT",
               source_name: r.laboratory_name || "Diagnostic Laboratory",
               title: r.test_title || r.title || r.test_name || `Lab Report #${rid.slice(0, 8)}`,
-              summary: r.status ? `Status: ${r.status}` : undefined,
+              summary: r.lifecycle ? `V${r.version} · ${r.lifecycle}` : r.status,
               recorded_at: r.reported_at || r.signed_at || r.created_at || new Date().toISOString(),
               verification_status: r.verification_status ?? "VERIFIED",
             });

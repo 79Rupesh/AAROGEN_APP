@@ -1,0 +1,11 @@
+# TEST ONLY. Commands must explicitly choose a job or ASGI server.
+FROM python:3.14-slim-bookworm
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY requirements.txt requirements-gateway002-test.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-gateway002-test.txt && useradd -u 10001 -M app
+COPY alembic.ini ./
+COPY alembic/ alembic/
+COPY app/ app/
+USER app
+CMD ["python", "-c", "raise SystemExit('Choose an integration role')"]

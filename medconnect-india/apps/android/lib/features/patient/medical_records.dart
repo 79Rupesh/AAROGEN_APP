@@ -8,6 +8,7 @@ import '../../app/strings.dart';
 import '../../core/api_client.dart';
 import 'patient_repository.dart';
 import 'patient_vault.dart';
+import 'report_version.dart';
 import 'patient_widgets.dart';
 import 'private_pdf.dart';
 
@@ -278,7 +279,12 @@ class _MedicalRecordsState extends State<MedicalRecords> {
     return ExpansionTile(
       key: ValueKey((record.report, record.id)),
       title: Text(words(record.title)),
-      subtitle: Text('${record.source} · ${displayTime(context, record.date)}'),
+      subtitle: Text(
+        [
+          if (record.report) versionNotice(data, words.call),
+          '${record.source} · ${displayTime(context, record.date)}',
+        ].join('\n'),
+      ),
       expandedCrossAxisAlignment: CrossAxisAlignment.start,
       childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       children: [
@@ -289,9 +295,7 @@ class _MedicalRecordsState extends State<MedicalRecords> {
           if (data['branch_name'] case final String branch) Text(branch),
           if (data['pathologist_name'] case final String pathologist)
             Text(pathologist),
-          if (data['version'] case final int version)
-            Text('${words('Version')} $version'),
-          if (data['has_patient_capsule'] == true)
+          if (mayOpenReport(data) && data['has_patient_capsule'] == true)
             OutlinedButton(
               onPressed: _opening || !widget.vault.unlocked
                   ? null

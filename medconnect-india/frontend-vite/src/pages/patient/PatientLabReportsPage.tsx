@@ -1,3 +1,5 @@
+import { recalled } from "@/lib/reportLifecycle";
+import { VersionNotice } from "@/components/VersionNotice";
 import { useEffect, useState } from "react";
 import { Card } from "@/components/ui/Card";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -55,7 +57,7 @@ export function PatientLabReportsPage() {
               const isPreliminary =
                 statusUpper === "PRELIMINARY" || statusUpper === "UNRELEASED" || statusUpper === "DRAFT";
               const isRejected = statusUpper === "REJECTED";
-              const isAmended = Boolean(report.is_amended || report.verification_status === "AMENDED");
+              const isAmended = Boolean(statusUpper === "AMENDED" || report.is_amended || report.verification_status === "AMENDED");
 
               return (
                 <div key={key} className="space-y-2 rounded-xl border border-aarogen-border p-4">
@@ -74,9 +76,10 @@ export function PatientLabReportsPage() {
                       </span>
                     )}
                   </div>
+                  <VersionNotice item={report}/>
                   <LabReportCard
                     report={report}
-                    onDownload={!isPreliminary && !isRejected ? handleInspect : undefined}
+                    onDownload={!isPreliminary && !isRejected && !recalled(report) ? handleInspect : undefined}
                   />
                 </div>
               );

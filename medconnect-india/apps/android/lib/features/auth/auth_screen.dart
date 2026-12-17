@@ -371,6 +371,7 @@ class _AuthScreenState extends State<AuthScreen> with WidgetsBindingObserver {
                 padding: const EdgeInsets.all(15),
                 child: Image.asset(
                   Brand.logo,
+                  cacheWidth: 512,
                   fit: BoxFit.contain,
                   excludeFromSemantics: true,
                 ),

@@ -14,6 +14,8 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+import re
 import time
 import uuid
 
@@ -31,6 +33,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Shutting down %s gracefully", settings.PROJECT_NAME)
 
 
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+_OPERATIONAL_METRICS = {
+    "http_requests_total": 0,
+    "http_5xx_total": 0,
+    "http_latency_ms_sum": 0.0,
+}
+
+
+def get_operational_metrics() -> dict[str, int | float]:
+    """Return aggregate privacy-preserving HTTP telemetry without labels or PHI."""
+    return dict(_OPERATIONAL_METRICS)
+
+
 class SafeLoggingMiddleware:
     """Pure ASGI middleware for zero-overhead request ID tracking and safe logging."""
     def __init__(self, app):
@@ -41,7 +57,14 @@ class SafeLoggingMiddleware:
             await self.app(scope, receive, send)
             return
 
-        request_id = str(uuid.uuid4())
+        inbound_id = ""
+        for k, v in scope.get("headers", []):
+            if k.lower() == b"x-request-id":
+                candidate = v.decode("latin-1").strip()
+                if _SAFE_REQUEST_ID_RE.match(candidate):
+                    inbound_id = candidate
+                break
+        request_id = inbound_id or str(uuid.uuid4())
         start_time = time.perf_counter()
         status_code = 200
 
@@ -53,6 +76,18 @@ class SafeLoggingMiddleware:
                 process_time = (time.perf_counter() - start_time) * 1000
                 headers.append((b"x-request-id", request_id.encode("latin-1")))
                 headers.append((b"x-response-time-ms", f"{process_time:.2f}".encode("latin-1")))
+                existing_names = {k.lower() for k, _ in headers}
+                security_headers = [
+                    (b"x-content-type-options", b"nosniff"),
+                    (b"x-frame-options", b"DENY"),
+                    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+                    (b"permissions-policy", b"geolocation=(), microphone=(), camera=()"),
+                ]
+                if settings.ENVIRONMENT in {"production", "staging"}:
+                    security_headers.append((b"strict-transport-security", b"max-age=31536000; includeSubDomains"))
+                for name, val in security_headers:
+                    if name not in existing_names:
+                        headers.append((name, val))
                 if scope["path"].startswith(settings.API_V1_PREFIX + "/"):
                     headers = [(k, v) for k, v in headers if k.lower() != b"cache-control"]
                     headers.append((b"cache-control", b"no-store"))
@@ -63,6 +98,10 @@ class SafeLoggingMiddleware:
             await self.app(scope, receive, send_wrapper)
         finally:
             process_time = (time.perf_counter() - start_time) * 1000
+            _OPERATIONAL_METRICS["http_requests_total"] += 1
+            _OPERATIONAL_METRICS["http_latency_ms_sum"] += process_time
+            if status_code >= 500:
+                _OPERATIONAL_METRICS["http_5xx_total"] += 1
             # Access logs identify the route without patient or document IDs.
             route = getattr(scope.get("route"), "path", None) or "<unmatched>"
             method = scope.get("method", "")
@@ -71,14 +110,18 @@ class SafeLoggingMiddleware:
 
 def create_application() -> FastAPI:
     """FastAPI application factory with security headers and middleware."""
+    expose_docs = settings.ENVIRONMENT != "production"
     app = FastAPI(
         title=settings.PROJECT_NAME,
         version=settings.VERSION,
-        openapi_url=f"{settings.API_V1_PREFIX}/openapi.json",
-        docs_url=f"{settings.API_V1_PREFIX}/docs",
-        redoc_url=f"{settings.API_V1_PREFIX}/redoc",
+        openapi_url=f"{settings.API_V1_PREFIX}/openapi.json" if expose_docs else None,
+        docs_url=f"{settings.API_V1_PREFIX}/docs" if expose_docs else None,
+        redoc_url=f"{settings.API_V1_PREFIX}/redoc" if expose_docs else None,
         lifespan=lifespan
     )
+
+    if settings.ALLOWED_HOSTS and "*" not in settings.ALLOWED_HOSTS:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.ALLOWED_HOSTS)
 
     # Configure CORS
     app.add_middleware(

@@ -11,3 +11,8 @@ yarn-error.log*
 .vscode
 .idea
 README.md
+
+.next-*
+**/*.key
+**/*.pem
+*.log

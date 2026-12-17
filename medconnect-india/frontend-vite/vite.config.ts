@@ -15,6 +15,10 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       port: 5173,
+      ...(mode === "lab002" ? {
+        hmr: false,
+        warmup: {clientFiles: ["./src/main.tsx", "./src/lib/crypto/*.ts"]},
+      } : {}),
       proxy: {
         "/api/v1": {
           target: env.VITE_API_INTERNAL_URL || "http://127.0.0.1:8000",

@@ -91,6 +91,7 @@ export function EncryptedReportViewerModal({
         endpoints.patients.encryptedReport(reportId)
       );
       if (active !== generation.current) return;
+      if(data.report_id!==reportId)throw new Error("Unexpected report.");
       setBundle(data);
       const vaultKey = initialPrivateKey
         ? new Uint8Array(initialPrivateKey)

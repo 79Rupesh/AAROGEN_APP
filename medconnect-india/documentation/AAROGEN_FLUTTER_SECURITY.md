@@ -1,0 +1,6 @@
+# AAROGEN SECURITY-001 — Flutter & Android Security
+
+- **Platform Protections (`MainActivity.kt`, `AndroidManifest.xml`):** `WindowManager.LayoutParams.FLAG_SECURE`, `android:allowBackup="false"`, `android:dataExtractionRules`, `android.content.extra.IS_SENSITIVE` clipboard flag for 14-digit Health IDs, owner-scoped 120-second `ACTION_OPEN_DOCUMENT` picker, and zeroing `DocumentBuffer.clearBytes()` on exit.
+- **Storage & Network (`configuration.dart`, `integrity_policy.dart`):** Refresh tokens protected via `flutter_secure_storage` (`AndroidKeyStore`); HTTP restricted to loopback in `debug` mode; `SecurityIntegrityPolicy` validates `>=2` SHA-256 SPKI pins when pinning is enabled and blocks `production` + `debug` builds.
+- **Release Protection (`build.gradle.kts`, `proguard-rules.pro`):** Release buildType enables `isMinifyEnabled = true` and `isShrinkResources = true` with keep rules for Flutter, `flutter_secure_storage`, `mobile_scanner`, and MLKit.
+- **Verified Checks:** `flutter analyze --no-pub` (`No issues found!`), `flutter test --no-pub` (`31 passed, 2 opt-in live skipped`), `SecurityIntegrityPolicy` unit tests passed. Production SPKI pins, Play Integrity API server verification, and physical-device testing remain open.

@@ -96,6 +96,9 @@ export type TimelineCategory =
   | "PATIENT_UPLOAD";
 
 export interface PatientReportSummary {
+  lifecycle?: string;
+  version?: number;
+  latest_version?: number;
   id?: string;
   report_id?: string;
   report_number?: string;
@@ -314,6 +317,10 @@ export interface DoctorAuthorizedPatient {
 }
 
 export interface DoctorReportSummary {
+  lifecycle?: string;
+  version?: number;
+  status?: string;
+  latest_version?: number;
   report_id: string;
   order_id: string;
   report_number: string;

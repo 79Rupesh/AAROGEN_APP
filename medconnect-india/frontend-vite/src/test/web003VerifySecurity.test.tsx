@@ -77,6 +77,9 @@ describe("WEB-003-VERIFY Negative Security & Clinical Workflow Verification", ()
     const user = userEvent.setup();
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
+      if (url.endsWith("/auth/mfa/status")) return Promise.resolve(Response.json({
+        enabled: true, verified: true, expires_at: new Date(Date.now() + 900000).toISOString(),
+      }));
       if (url.endsWith("/doctors/patients")) {
         return Promise.resolve(
           new Response(
@@ -152,6 +155,9 @@ describe("WEB-003-VERIFY Negative Security & Clinical Workflow Verification", ()
   it("displays EXPIRED and REVOKED consent statuses and surfaces 401 session revocation", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
+      if (url.endsWith("/auth/mfa/status")) return Promise.resolve(Response.json({
+        enabled: true, verified: true, expires_at: new Date(Date.now() + 900000).toISOString(),
+      }));
       if (url.endsWith("/doctors/consent-requests")) {
         return Promise.resolve(
           new Response(
@@ -237,6 +243,9 @@ describe("WEB-003-VERIFY Negative Security & Clinical Workflow Verification", ()
 
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
+      if (url.endsWith("/auth/mfa/status")) return Promise.resolve(Response.json({
+        enabled: true, verified: true, expires_at: new Date(Date.now() + 900000).toISOString(),
+      }));
       if (url.endsWith("/doctors/reports")) {
         return Promise.resolve(
           new Response(
@@ -312,6 +321,9 @@ describe("WEB-003-VERIFY Negative Security & Clinical Workflow Verification", ()
 
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url = String(input);
+      if (url.endsWith("/auth/mfa/status")) return Promise.resolve(Response.json({
+        enabled: true, verified: true, expires_at: new Date(Date.now() + 900000).toISOString(),
+      }));
       if (url.endsWith("/doctors/patients")) {
         return Promise.resolve(
           new Response(

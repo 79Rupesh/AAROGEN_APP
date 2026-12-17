@@ -78,6 +78,9 @@ final class ApiClient {
               abortTrigger: abort.future,
             )
             ..followRedirects = false
+            // Local ADB tunnels can outlive the development server's idle
+            // connection during key derivation. Never replay a clinical write.
+            ..persistentConnection = config.apiBase.scheme == 'https'
             ..headers['Accept'] = documentGrant == null
                 ? 'application/json'
                 : 'application/pdf, image/jpeg, image/png'

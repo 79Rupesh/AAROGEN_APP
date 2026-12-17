@@ -1,0 +1,29 @@
+[package]
+name = "aarogen-desktop"
+version = "0.4.2"
+edition = "2021"
+publish = false
+description = "AAROGEN laboratory workspace - isolated development"
+authors = ["AAROGEN"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = "1"
+zeroize = "1"
+ring = "0.17"
+tokio = { version = "1", features = ["sync", "time", "macros"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography"] }
+time = { version = "0.3", features = ["parsing"] }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

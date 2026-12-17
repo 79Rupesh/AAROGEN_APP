@@ -69,6 +69,7 @@ backend/data/
 # Node / Next.js / TypeScript / Playwright
 node_modules/
 .next/
+.next-bifix/
 out/
 coverage/
 .turbo/

@@ -552,6 +552,8 @@ async def upload_doctor_key_capsules(
                 detail="Report does not belong to this patient and disclosing laboratory.",
             )
         rep, order, _ = row
+        from app.booking.versioning import visibility
+        await visibility(session,rep.tenant_id,rep.order_id,rep.id,protect=True)
 
         if grant.scope != ConsentScope.FULL_HISTORY and (grant.scope != ConsentScope.SINGLE_ORDER or order.id != grant.order_id):
             raise HTTPException(

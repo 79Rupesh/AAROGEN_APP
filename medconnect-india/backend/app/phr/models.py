@@ -206,7 +206,7 @@ async def ensure_phr_schema(admin_engine: AsyncEngine) -> None:
         await conn.execute(text(f"""UPDATE {PHR_SCHEMA}.record_sources s SET global_patient_id=m.patient
             FROM (SELECT source_id, min(global_patient_id::text)::uuid AS patient FROM {PHR_SCHEMA}.medical_records
                   GROUP BY source_id HAVING count(DISTINCT global_patient_id)=1) m
-            WHERE s.id=m.source_id AND s.global_patient_id IS NULL"""))
+            WHERE s.id=m.source_id AND s.global_patient_id IS NULL"""))  # noqa: S608
         await conn.execute(text(f"""ALTER TABLE {PHR_SCHEMA}.record_sources ALTER COLUMN global_patient_id
             SET DEFAULT NULLIF(current_setting('app.current_patient_id', true), '')::uuid"""))
         # Bind index relationships to the same patient even when the child itself passes RLS.

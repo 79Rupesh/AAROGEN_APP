@@ -10,6 +10,7 @@ import { PatientDocumentsPage } from "./PatientDocumentsPage";
 import { PatientPrescriptionsPage } from "./PatientPrescriptionsPage";
 import { PatientAccessHistoryPage, PatientConsentPage } from "./PatientConsentPage";
 import { PatientBookingPage } from "./PatientBookingPage";
+import { PatientBillingPage } from "./PatientBillingPage";
 import { bookingSandbox } from "@/lib/api/appointments";
 import { PatientAppointments } from "./PatientAppointments";
 
@@ -25,6 +26,7 @@ export function PatientPortal() {
         <Route path="prescriptions" element={<PatientPrescriptionsPage />} />
         <Route path="documents" element={<PatientDocumentsPage />} />
         <Route path="booking" element={bookingSandbox ? <PatientAppointments /> : <PatientBookingPage />} />
+        <Route path="billing" element={<PatientBillingPage />} />
         <Route path="consent" element={<PatientConsentPage />} />
         <Route path="access-history" element={<PatientAccessHistoryPage />} />
       </Routes>

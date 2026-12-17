@@ -1,0 +1,7 @@
+# Signed laboratory reports
+
+The screen loads released metadata with the selected consent ID and requests GET /api/v1/doctors/reports/{report_id}/capsule using the same consent. The API resolves the owning laboratory, order, patient, verified doctor, matching grant and active recipient key. The response includes the laboratory's signer status and the original patient public key for the signed payload.
+
+The shared verifier checks report number, identifier, release status, digest, order, tenant, version, consent expiry and the active signing key. The doctor path also binds the recipient key ID, version and fingerprint, the derived public key and the exact patient/doctor/report/consent authenticated context. The signed payload refers to the original patient recipient. The doctor capsule authorizes decryption of the same document key. Valid Ed25519, authenticated unwrapping, AES-GCM decryption, PDF header and SHA-256 are all required before display.
+
+DoctorVault reconfirms the grant before returning the verified bytes. PrivatePdf renders through the existing Android private PDF channel. No public report URL or shared plaintext file is created. Closing the viewer, backgrounding, session loss, account switching or a failed lease check removes protected state. Revocation is enforced on subsequent server requests. The local refresh interval cannot guarantee instantaneous removal of a page already rendered.

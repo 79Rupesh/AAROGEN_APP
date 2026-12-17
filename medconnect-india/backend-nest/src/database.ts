@@ -27,7 +27,11 @@ export class Database implements OnModuleDestroy {
     try {
       return await this.client.$transaction(async tx => {
         const [role] = await tx.$queryRaw<{ safe: boolean }[]>`
-          SELECT NOT rolsuper AND NOT rolbypassrls AND current_setting('transaction_read_only') = 'on'
+          SELECT current_user = 'aarogen_auth_reader'
+             AND NOT rolcreatedb AND NOT rolcreaterole
+             AND has_column_privilege(current_user,'public.users','id','SELECT')
+             AND NOT has_any_column_privilege(current_user,'public.users','UPDATE')
+             AND NOT rolsuper AND NOT rolbypassrls AND current_setting('transaction_read_only') = 'on'
              AND current_setting('row_security') = 'on' AND current_setting('TimeZone') = 'UTC'
              AND NULLIF(current_setting('app.current_tenant_id', true), '') IS NULL AS safe
           FROM pg_roles WHERE rolname = current_user

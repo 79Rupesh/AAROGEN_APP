@@ -1,0 +1,4 @@
+# TEST ONLY in-memory virtual proof rendering. No print driver or privileged service.
+Pillow==12.3.0
+qrcode==8.2
+colorama==0.4.6 ; sys_platform=="win32"

@@ -12,6 +12,7 @@ from app.models.laboratory import LaboratoryMembership
 from app.models.auth import UserSession, RefreshToken
 from app.core.security import (
     hash_password,
+    password_needs_rehash,
     verify_password,
     generate_secure_token,
     hash_token,
@@ -160,9 +161,11 @@ async def authenticate_user(
             detail="User account is deactivated. Please contact laboratory administrator."
         )
 
-    # Reset failed attempts upon successful authentication
+    # Reset failed attempts upon successful authentication & transparently rehash if parameters changed
     user.failed_login_attempts = 0
     user.locked_until = None
+    if password_needs_rehash(user.password_hash):
+        user.password_hash = hash_password(password)
 
     # Validate active_laboratory_id if supplied
     resolved_lab_id: Optional[uuid.UUID] = None
@@ -243,7 +246,7 @@ async def authenticate_user(
 
     return user, TokenResponse(
         access_token=access_token,
-        token_type="bearer",
+        token_type="bearer",  # noqa: S106  # Standard OAuth2 token_type constant
         expires_in_seconds=900,
         refresh_token=raw_refresh_token,
         active_laboratory_id=resolved_lab_id
@@ -363,7 +366,7 @@ async def refresh_user_tokens(
 
     return TokenResponse(
         access_token=new_access_token,
-        token_type="bearer",
+        token_type="bearer",  # noqa: S106  # Standard OAuth2 token_type constant
         expires_in_seconds=900,
         refresh_token=new_raw_refresh,
         active_laboratory_id=lab_id

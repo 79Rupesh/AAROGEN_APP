@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api/client";
 import { branchPath, localTime, message, send } from "@/lib/api/appointments";
 import { Card } from "@/components/ui/Card";
+import { Corrections } from "./Corrections";
 import { useActiveLab } from "./labUtils";
 import { createSigningBackup, unlockSigningBackup } from "@/lib/crypto/signingVault";
 import { signReportEd25519, uint8ArrayToHex } from "@/lib/crypto/reportCrypto";
@@ -165,6 +166,11 @@ function Work({base,lab,role,owner}:{base:string;lab:string;role:string;owner:st
         </>}
       </>}
     </>}
+    {(role==="TECHNICIAN" || role==="PATHOLOGIST") && <Corrections base={base} lab={lab} role={role}
+      unlocked={unlocked} lock={lock} sign={value=>{
+        if(!secret.current)throw new Error("Unlock your signing key.");
+        return signReportEd25519(value,secret.current);
+      }}/>}
     {note && <p role="status">{note}</p>}
   </fieldset>;
 }

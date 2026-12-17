@@ -90,6 +90,8 @@ async def test_doctor_me_laboratories_and_notifications(client: AsyncClient):
     })
     assert enroll.status_code == 200
 
+    from session_helpers import activate_test_factor
+    await activate_test_factor(client, headers, "DocPass123!")
     me_res = await client.get("/api/v1/doctors/me", headers=headers)
     assert me_res.status_code == 200
     assert me_res.json()["is_doctor"] is True

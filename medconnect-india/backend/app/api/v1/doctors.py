@@ -13,12 +13,13 @@ from app.core import crypto
 from app.core.config import settings
 from app.core.database import get_db, set_tenant_context
 from app.core.security import extract_client_ip
+from app.api.doctor_access import require_doctor_session
 from app.api.deps import get_current_user, require_platform_admin
 from app.models.audit import AuditEvent
 from app.models.user import User
 from app.models.laboratory import Laboratory
 from app.models.patient import GlobalPatient, LabPatientRecord
-from app.models.diagnostic import DiagnosticReport, TestOrder, ReportKeyCapsule
+from app.models.diagnostic import PathologistSigningKey, DiagnosticReport, TestOrder, ReportKeyCapsule
 from app.models.consent import (
     ConsentGrant,
     ConsentScope,
@@ -46,6 +47,7 @@ class DoctorKeyChallengeRequest(BaseModel):
 
 
 class DoctorKeyEnrollRequest(BaseModel):
+    create_only: bool = False
     public_key_b64: str = Field(min_length=40, max_length=128)
     challenge_id: uuid.UUID
     pop_mac_b64: str = Field(min_length=32, max_length=128)
@@ -142,7 +144,7 @@ async def enroll_doctor_profile(
 )
 async def create_doctor_key_challenge(
     data: DoctorKeyChallengeRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_doctor_session),
     session: AsyncSession = Depends(get_db),
 ):
     _require_doctor(current_user)
@@ -183,7 +185,7 @@ async def create_doctor_key_challenge(
 async def enroll_doctor_encryption_key(
     data: DoctorKeyEnrollRequest,
     request: Request,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_doctor_session),
     session: AsyncSession = Depends(get_db),
 ):
     _require_doctor(current_user)
@@ -197,7 +199,8 @@ async def enroll_doctor_encryption_key(
     except Exception:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid 32-byte base64 X25519 public key.")
 
-    ch = await session.get(DoctorKeyChallenge, data.challenge_id)
+    await session.scalar(select(User.id).where(User.id == current_user.id).with_for_update())
+    ch = await session.get(DoctorKeyChallenge, data.challenge_id, with_for_update=True)
     if (
         not ch
         or ch.user_id != current_user.id
@@ -228,6 +231,8 @@ async def enroll_doctor_encryption_key(
         )
     ).scalars().all()
 
+    if data.create_only and existing_keys:
+        raise HTTPException(409, "Use the existing key or a reviewed key rotation.")
     next_version = (existing_keys[0].key_version + 1) if existing_keys else 1
     for ek in existing_keys:
         if ek.status == "ACTIVE":
@@ -272,7 +277,7 @@ async def enroll_doctor_encryption_key(
 )
 async def revoke_doctor_encryption_key(
     request: Request,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_doctor_session),
     session: AsyncSession = Depends(get_db),
 ):
     _require_doctor(current_user)
@@ -318,11 +323,13 @@ async def revoke_doctor_encryption_key(
     summary="Doctor portal overview, verification status, and live authorized counts"
 )
 async def get_doctor_overview(
-    response: Response,
+    request: Request, response: Response,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db)
 ):
     response.headers["Cache-Control"] = "no-store"
+    if current_user.is_doctor:
+        await require_doctor_session(request, current_user, session)
     now = datetime.now(timezone.utc)
 
     res = await session.execute(
@@ -331,11 +338,11 @@ async def get_doctor_overview(
     grants = res.scalars().all()
 
     active_grants = [g for g in grants if g.status == ConsentStatus.ACTIVE and g.expires_at > now]
-    pending_grants = [g for g in grants if g.status == ConsentStatus.PENDING]
+    pending_grants = [g for g in grants if g.status == ConsentStatus.PENDING and g.expires_at > now]
     authorized_patient_ids = {g.global_patient_id for g in active_grants}
 
     # Count real accessible reports under active grants
-    shared_reports_count = 0
+    shared_report_ids = set()
     for g in active_grants:
         await set_tenant_context(session, g.disclosing_tenant_id)
         q = (
@@ -347,7 +354,7 @@ async def get_doctor_overview(
         if g.scope != ConsentScope.FULL_HISTORY:
             q = q.where(TestOrder.id == g.order_id)
         r_res = await session.execute(q)
-        shared_reports_count += len(r_res.scalars().all())
+        shared_report_ids.update(r_res.scalars().all())
 
     active_key = (
         await session.execute(
@@ -386,7 +393,7 @@ async def get_doctor_overview(
             "active_consents": len(active_grants),
             "pending_requests": len(pending_grants),
             "total_requests": len(grants),
-            "shared_reports": shared_reports_count,
+            "shared_reports": len(shared_report_ids),
         }
     }
 
@@ -397,7 +404,7 @@ async def get_doctor_overview(
 )
 async def list_active_laboratories_for_doctor(
     response: Response,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_doctor_session),
     session: AsyncSession = Depends(get_db)
 ):
     response.headers["Cache-Control"] = "no-store"
@@ -415,7 +422,7 @@ async def list_active_laboratories_for_doctor(
 async def request_patient_consent(
     data: DoctorConsentRequestCreate,
     request: Request,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_doctor_session),
     session: AsyncSession = Depends(get_db)
 ):
     _require_doctor(current_user)
@@ -463,6 +470,19 @@ async def request_patient_consent(
         if not order:
             raise HTTPException(status_code=404, detail="Order unavailable for the selected patient and laboratory.")
 
+    await session.scalar(select(User.id).where(User.id == current_user.id).with_for_update())
+    duplicate = await session.scalar(select(ConsentGrant.id).where(
+        ConsentGrant.requesting_doctor_user_id == current_user.id,
+        ConsentGrant.global_patient_id == gp.id,
+        ConsentGrant.disclosing_tenant_id == lab.id,
+        ConsentGrant.scope == data.scope,
+        ConsentGrant.order_id == data.order_id,
+        ConsentGrant.status == ConsentStatus.PENDING,
+        ConsentGrant.purpose == data.purpose.strip(),
+        ConsentGrant.expires_at > datetime.now(timezone.utc),
+    ).limit(1))
+    if duplicate:
+        raise HTTPException(409, "A consent request is already pending")
     expires = datetime.now(timezone.utc) + timedelta(hours=data.duration_hours)
     grant = ConsentGrant(
         global_patient_id=gp.id,
@@ -510,7 +530,7 @@ async def request_patient_consent(
 )
 async def list_doctor_consent_requests(
     response: Response,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_doctor_session),
     session: AsyncSession = Depends(get_db)
 ):
     response.headers["Cache-Control"] = "no-store"
@@ -525,7 +545,7 @@ async def list_doctor_consent_requests(
     grants = res.scalars().all()
     items = []
     for g in grants:
-        effective = ConsentStatus.EXPIRED if (g.status == ConsentStatus.ACTIVE and g.expires_at <= now) else g.status
+        effective = ConsentStatus.EXPIRED if (g.status in (ConsentStatus.ACTIVE, ConsentStatus.PENDING) and g.expires_at <= now) else g.status
         lab = await session.get(Laboratory, g.disclosing_tenant_id)
         gp = await session.get(GlobalPatient, g.global_patient_id)
         items.append({
@@ -549,7 +569,7 @@ async def list_doctor_consent_requests(
 )
 async def list_authorized_patients(
     response: Response,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_doctor_session),
     session: AsyncSession = Depends(get_db)
 ):
     response.headers["Cache-Control"] = "no-store"
@@ -591,7 +611,8 @@ async def list_authorized_patients(
 )
 async def list_authorized_reports(
     response: Response,
-    current_user: User = Depends(get_current_user),
+    consent_id: uuid.UUID | None = None,
+    current_user: User = Depends(require_doctor_session),
     session: AsyncSession = Depends(get_db)
 ):
     response.headers["Cache-Control"] = "no-store"
@@ -603,6 +624,7 @@ async def list_authorized_reports(
         .where(
             ConsentGrant.requesting_doctor_user_id == current_user.id,
             ConsentGrant.status == ConsentStatus.ACTIVE,
+            ConsentGrant.id == consent_id if consent_id else True,
             ConsentGrant.expires_at > now,
         )
     )
@@ -629,9 +651,15 @@ async def list_authorized_reports(
             if rep.id in seen_ids:
                 continue
             seen_ids.add(rep.id)
+            from app.booking.versioning import visibility
+            version_info = await visibility(session,rep.tenant_id,rep.order_id,rep.id)
             reports.append({
+                **version_info,
                 "report_id": str(rep.id),
                 "order_id": str(order.id),
+                "tenant_id": str(g.disclosing_tenant_id),
+                "version": rep.version,
+                "status": rep.status.value,
                 "report_number": f"REP-{rep.id.hex[:8].upper()}",
                 "order_number": order.order_number,
                 "patient_name": gp.full_name if gp else "Authorized Patient",
@@ -653,7 +681,8 @@ async def get_doctor_authorized_report(
     report_id: uuid.UUID,
     request: Request,
     response: Response,
-    current_user: User = Depends(get_current_user),
+    consent_id: uuid.UUID | None = None,
+    current_user: User = Depends(require_doctor_session),
     session: AsyncSession = Depends(get_db)
 ):
     response.headers["Cache-Control"] = "no-store"
@@ -705,6 +734,7 @@ async def get_doctor_authorized_report(
             ConsentGrant.global_patient_id == target_patient_rec.global_patient_id,
             ConsentGrant.disclosing_tenant_id == target_lab.id,
             ConsentGrant.status == ConsentStatus.ACTIVE,
+            ConsentGrant.id == consent_id if consent_id else True,
             ConsentGrant.expires_at > now,
             or_(
                 ConsentGrant.scope == ConsentScope.FULL_HISTORY,
@@ -719,6 +749,8 @@ async def get_doctor_authorized_report(
             detail="Access denied: no active consent grant covers this report."
         )
 
+    from app.booking.versioning import protected_access
+    version_info = await protected_access(session,target_lab.id,target_order.id,target_report.id,current_user)
     if target_report.s3_storage_key.startswith("db:"):
         await session.refresh(target_report, ["encrypted_payload"])
         payload = target_report.encrypted_payload
@@ -731,10 +763,16 @@ async def get_doctor_authorized_report(
         )
 
     signer_user = await session.get(User, target_report.signer_user_id)
+    signer_status = None
     payload_pub_hex = payload.get("signer_public_key_hex") or ""
     if target_report.s3_storage_key.startswith("db:"):
         # This envelope was authenticated against the tenant's active key at release.
         trusted_pub_hex = payload_pub_hex
+        signer_status = await session.scalar(select(PathologistSigningKey.status).where(
+            PathologistSigningKey.laboratory_id == target_lab.id,
+            PathologistSigningKey.user_id == target_report.signer_user_id,
+            PathologistSigningKey.public_key_hex == trusted_pub_hex,
+        ).order_by(PathologistSigningKey.key_version.desc()).limit(1))
     elif signer_user and signer_user.ed25519_public_key_hex:
         if payload_pub_hex and payload_pub_hex != signer_user.ed25519_public_key_hex:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Signer key mismatch.")
@@ -804,8 +842,17 @@ async def get_doctor_authorized_report(
     can_release_ciphertext = bool(current_user.is_doctor_verified and doctor_capsule_payload)
 
     return {
+        **version_info,
         "report_id": str(target_report.id),
         "report_number": report_num,
+        "consent_id": str(grant.id),
+        "order_id": str(target_order.id),
+        "tenant_id": str(target_lab.id),
+        "report_version": target_report.version,
+        "signer_key_status": signer_status,
+        "patient_public_key": await session.scalar(select(GlobalPatient.patient_public_key).where(
+            GlobalPatient.id == target_patient_rec.global_patient_id
+        )) if can_release_ciphertext else None,
         "test_title": test_title,
         "laboratory_name": target_lab.name,
         "content_sha256": target_report.content_sha256,
@@ -830,7 +877,8 @@ async def get_doctor_decryption_capsule(
     report_id: uuid.UUID,
     request: Request,
     response: Response,
-    current_user: User = Depends(get_current_user),
+    consent_id: uuid.UUID | None = None,
+    current_user: User = Depends(require_doctor_session),
     session: AsyncSession = Depends(get_db),
 ):
     response.headers["Cache-Control"] = "no-store"
@@ -842,7 +890,7 @@ async def get_doctor_decryption_capsule(
         )
 
     bundle = await get_doctor_authorized_report(
-        report_id=report_id,
+        report_id=report_id, consent_id=consent_id,
         request=request,
         response=response,
         current_user=current_user,
@@ -862,7 +910,7 @@ async def get_doctor_decryption_capsule(
 )
 async def list_doctor_notifications(
     response: Response,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_doctor_session),
     session: AsyncSession = Depends(get_db)
 ):
     response.headers["Cache-Control"] = "no-store"
@@ -889,7 +937,7 @@ async def list_doctor_notifications(
         .limit(50)
     )
     events = res.scalars().all()
-    return [
+    feed = [
         {
             "id": str(ev.id),
             "event_type": ev.event_type,
@@ -898,3 +946,12 @@ async def list_doctor_notifications(
         }
         for ev in events
     ]
+    if session.info.get("clinical005"):
+        from app.booking.versioning import report_notices
+        reports = await list_authorized_reports(response, None, current_user, session)
+        authorized = ((r["tenant_id"],r["report_id"]) for r in reports)
+        for change in await report_notices(session, authorized):
+            feed.append({"id":str(change["id"]), "event_type":"REPORT_"+change["kind"],
+                         "created_at":change["at"].isoformat(), "details":{}})
+        feed.sort(key=lambda event:event["created_at"], reverse=True)
+    return feed[:50]

@@ -27,7 +27,7 @@ from app.models.laboratory import Laboratory, LaboratoryMembership
 from app.models.patient import GlobalPatient
 from app.models.user import User
 from app.services import health_id_v1
-from session_helpers import issue_test_token
+from session_helpers import issue_test_token, activate_test_factor
 
 PREFIX = "/api/v1/lab-booking"
 PASS = "LocalFixture!72"
@@ -40,7 +40,7 @@ async def world():
 
 
 @asynccontextmanager
-async def seeded_world(shared=None):
+async def seeded_world(shared=None, *, desktop_clock=None):
     admin = os.environ["LAB002_FIXTURE_URL"]
     tag = uuid4().hex[:9]
     async with AsyncSessionLocal() as db:
@@ -164,6 +164,12 @@ async def seeded_world(shared=None):
     async with AsyncClient(
         transport=ASGITransport(app=create_app()), base_url="http://testserver"
     ) as api:
+        factors = {}
+        assert (await api.get(url + "/queue", headers=headers[3])).status_code == 403
+        for i in (2, 3, 4, 5, 7):
+            factors[i] = await activate_test_factor(
+                api, headers[i], PASS, test_clock=desktop_clock if i == 4 else None
+            )
         profile = dict(
             city="Pune",
             district="Pune",
@@ -218,6 +224,7 @@ async def seeded_world(shared=None):
             starts=slots[0]["starts"],
         )
         yield SimpleNamespace(
+            factors=factors,
             api=api,
             consent=consent.id,
             lab=lab,
@@ -447,11 +454,190 @@ async def test_publication_closure_access_and_rollback(world):
 
 
 @pytest.mark.asyncio
+async def test_android004_doctor_session_and_consent(world):
+    """TEST ONLY. Establish new grants exclusively via patient decisions."""
+    from session_helpers import activate_test_factor
+    w = world
+    doctor, patient, other = w.h[6], w.h[0], w.h[1]
+    root = "/api/v1"
+    me = root + "/doctors/me"
+    entries = root + "/doctors/clinical-entries"
+    assert (await w.api.get(me, headers=doctor)).status_code == 403
+    codes = await activate_test_factor(w.api, doctor, PASS)
+    assert (await w.api.get(me, headers=doctor)).json()["is_doctor_verified"]
+    second = {"Authorization": "Bearer " + await issue_test_token(w.users[6].id)}
+    assert (await w.api.get(me, headers=second)).status_code == 403
+    verify = root + "/auth/mfa/verify"
+    assert (await w.api.post(verify, headers=second, json={"code": codes[0]})).status_code == 200
+    assert (await w.api.post(verify, headers=second, json={"code": codes[0]})).status_code == 403
+    assert (await w.api.get(me, headers=second)).status_code == 200
+    assert (await w.api.post(root + "/auth/logout", headers=second)).status_code in (200, 204)
+    assert (await w.api.get(me, headers=second)).status_code == 401
+    assert (await w.api.get(entries, headers=patient)).status_code == 403
+    # Remove the historical browser fixture before testing the actual request flow.
+    assert (await w.api.post(f"{root}/consent/{w.consent}/revoke", headers=patient)).status_code == 200
+    booked = await w.api.post(w.url + "/bookings", headers=patient, json=w.payload)
+    url = w.url + "/bookings/" + booked.json()["id"]
+    health = w.patients[0].permanent_patient_id
+    check = await w.api.post(url + "/check-in", headers=w.h[3], json={"health_id": health})
+    assert check.status_code == 200
+    request = dict(permanent_patient_id=health, disclosing_laboratory_id=str(w.lab.id),
+                   purpose="TEST ONLY doctor workflow", duration_hours=1, scope="FULL_HISTORY")
+    route = root + "/doctors/consent-requests"
+    result = await w.api.post(route, headers=doctor, json=request)
+    assert result.status_code == 201
+    cid = result.json()["id"]
+    assert (await w.api.post(route, headers=doctor, json=request)).status_code == 409
+    history = entries + "?consent_id=" + cid
+    decision = f"{root}/consent/{cid}"
+    assert (await w.api.get(history, headers=doctor)).status_code == 403
+    for headers in (doctor, other):
+        assert (await w.api.post(decision + "/approve", headers=headers)).status_code == 403
+    assert (await w.api.post(decision + "/approve", headers=patient, json={"clinical_access": True})).status_code == 200
+    data = dict(request_id=str(uuid4()), consent_id=cid, details=dict(
+        kind="Consultation", complaint="TEST ONLY text", findings="TEST ONLY text"))
+    writes = await asyncio.gather(*(w.api.post(entries, headers=doctor, json=data) for _ in range(2)))
+    assert [r.status_code for r in writes] == [201, 201]
+    assert writes[0].json()["id"] == writes[1].json()["id"]
+    data["details"]["complaint"] = "TEST ONLY changed"
+    assert (await w.api.post(entries, headers=doctor, json=data)).status_code == 409
+    assert (await w.api.put(entries, headers=doctor, json=data)).status_code == 405
+    assert len((await w.api.get(history, headers=doctor)).json()) == 1
+    own = root + "/patients/me/medical-history"
+    assert len((await w.api.get(own, headers=patient)).json()) == 1
+    assert (await w.api.get(own, headers=other)).json() == []
+    payload = dict(request_id=str(uuid4()), consent_id=cid, test_codes=["CBC"], indication="TEST ONLY")
+    order_url = w.url + "/doctor-orders"
+    assert (await w.api.post(order_url, headers=patient, json=payload)).status_code == 403
+    orders = await asyncio.gather(*(w.api.post(order_url, headers=doctor, json=payload) for _ in range(2)))
+    assert all(o.status_code in (200, 201) for o in orders)
+    assert orders[0].json() == orders[1].json()
+    tracking = f"{root}/doctors/consents/{cid}/orders"
+    assert (await w.api.get(tracking, headers=doctor)).json()[0]["id"] == orders[0].json()["id"]
+    assert (await w.api.post(decision + "/revoke", headers=patient)).status_code == 200
+    assert (await w.api.get(history, headers=doctor)).status_code == 403
+    assert (await w.api.post(order_url, headers=doctor, json=payload)).status_code == 403
+    with psycopg.connect(w.admin) as db:
+        events = {r[0] for r in db.execute(
+            "SELECT event_type FROM audit_events WHERE details->>'consent_id'=%s", (cid,))}
+        assert {"DOCTOR_CONSENT_REQUESTED", "CONSENT_GRANT_APPROVED", "CONSENT_GRANT_REVOKED",
+                "DOCTOR_ORDER_CREATED", "CLINICAL_ENTRY_CREATED"} <= events
+    limited = await w.api.post(route, headers=doctor, json={**request,
+        "scope": "SINGLE_ORDER", "order_id": check.json()["order_id"]})
+    limited_id = limited.json()["id"]
+    approve = f"{root}/consent/{limited_id}/approve"
+    assert (await w.api.post(approve, headers=patient, json={"clinical_access": True})).status_code == 422
+    assert (await w.api.post(approve, headers=patient)).status_code == 200
+    assert (await w.api.get(entries + "?consent_id=" + limited_id, headers=doctor)).status_code == 403
+    with psycopg.connect(w.admin) as db:
+        db.execute("UPDATE consent_grants SET expires_at=now()-interval '1 minute' WHERE id=%s", (limited_id,))
+    assert (await w.api.get(root + "/doctors/patients", headers=doctor)).json() == []
+    with psycopg.connect(w.admin) as db:
+        db.execute("UPDATE users SET is_doctor_verified=false WHERE id=%s", (w.users[6].id,))
+    assert (await w.api.get(entries, headers=doctor)).status_code == 403
+    with psycopg.connect(w.admin) as db:
+        db.execute("UPDATE users SET is_active=false WHERE id=%s", (w.users[6].id,))
+    assert (await w.api.get(me, headers=doctor)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_android005_staff_boundaries(world):
+    """TEST ONLY. Runtime HTTP checks use medconnect_app_user, fixture writes are separate."""
+    w = world
+    root = f"{PREFIX}/labs/{w.lab.id}"
+    directory = root + "/workspaces"
+    owner, desk = w.h[2], w.h[3]
+    async def view(path, headers, expected=200):
+        response = await w.api.get(path, headers=headers)
+        assert response.status_code == expected
+        return response.json()
+
+    pending = {"Authorization": "Bearer " + await issue_test_token(w.users[3].id)}
+    await view(directory, pending, 403)
+    await view(directory, w.h[0], 403)
+    assert len(await view(directory, owner)) == 2
+    sites = await view(directory, desk)
+    assert len(sites) == 1 and sites[0]["membership"] == "RECEPTIONIST"
+    assert not sites[0]["owner"] and not sites[0]["branch_admin"]
+    await view(w.url + "/operations", desk, 403)
+    assert len((await view(w.url + "/operations", owner))["staff"]) == 4
+    async with seeded_world() as outside:
+        await view(outside.url + "/operations", owner, 403)
+        await view(outside.url + "/queue", desk, 403)
+    other = w.url.replace(str(w.sites[0].id), str(w.sites[1].id))
+    await view(other + "/queue", desk, 403)
+    card = {"pid":w.patients[0].permanent_patient_id}
+    lookup = w.url + "/resolve-card"
+    assert (await w.api.post(lookup, headers=owner, json=card)).status_code == 403
+    identified = await w.api.post(lookup, headers=desk, json=card)
+    assert identified.status_code == 200 and identified.json()["consent_required"]
+    assert (await w.api.post(other + "/resolve-card", headers=desk, json=card)).status_code == 403
+    gate = f"{PREFIX}/sandbox/laboratories/{w.lab.id}/branches"
+    branch = {"site_verified": True,"code":"NEW","display_name":"TEST ONLY",
+              "site_evidence_ref":"TEST ONLY","reason":"TEST ONLY","request_uuid":str(uuid4())}
+    assert (await w.api.post(gate, headers=owner, json=branch)).status_code == 403
+    branch["site_verified"] = False
+    assert (await w.api.post(gate, headers=desk, json=branch)).status_code == 403
+    created = await w.api.post(gate, headers=owner, json=branch)
+    assert created.status_code == 201
+    assert any(r["status"] == "INACTIVE" and not r["site_verified"] for r in await view(directory, owner))
+    bill = uuid4()
+    with psycopg.connect(w.admin) as setup:
+        setup.execute("""INSERT INTO branch_sandbox.branch_invoices
+            (id,laboratory_id,branch_id,status,total_amount,paid_amount,revision)
+            VALUES (%s,%s,%s,'UNPAID',10,0,1)""",(bill,w.lab.id,w.sites[0].id))
+    void = f"{gate}/{w.sites[0].id}/invoices/{bill}/void"
+    body = {"request_uuid":str(uuid4()),"expected_revision":1,"reason":"TEST ONLY void"}
+    assert (await w.api.post(void,headers=desk,json=body)).status_code == 403
+    assert (await w.api.post(void,headers=owner,json=body)).status_code == 200
+    assert (await w.api.post(void,headers=owner,json=body)).json()["status"] == "VOIDED"
+    with psycopg.connect(w.admin) as setup:
+        setup.execute("UPDATE branch_sandbox.branch_memberships SET revoked_at=now() WHERE user_id=%s",
+                      (w.users[3].id,))
+        assert setup.execute("SELECT count(*) FROM audit_events WHERE user_id=%s AND event_type='LAB_OPERATIONS_VIEWED'",
+                             (w.users[2].id,)).fetchone()[0] >= 1
+    assert await view(directory, desk) == []
+    await view(w.url + "/queue", desk, 403)
+    with psycopg.connect(w.admin) as setup:
+        setup.execute("UPDATE users SET is_active=false WHERE id=%s", (w.users[2].id,))
+    await view(directory, owner, 403)
+
+
+@pytest.mark.asyncio
 async def test_chromium_booking_to_signed_report(world, tmp_path):
     from lab002_browser import run_browser
 
+    desktop = os.environ.get("AAROGEN_DESKTOP002_LIVE") == "1"
+    if desktop or os.environ.get("AAROGEN_ANDROID005_EMULATOR"):
+        # TEST ONLY second and third bookings leave the first slot available
+        # for the browser's complete signed-release scenario.
+        w = world
+        w.native_refs = {}
+        for n, method in [(1, "BRANCH"), (2, "HOME")] + ([(3, "BRANCH")] if desktop else []):
+            data = {**w.payload, "starts":w.slots[n]["starts"],"request_id":str(uuid4()),"method":method}
+            if method == "HOME":
+                data.update(pin="411001",address="TEST ONLY assigned visit",expected_total="115.50")
+            response = await w.api.post(w.url + "/bookings", json=data, headers=w.h[0])
+            assert response.status_code == 200
+            w.native_refs[str(n)] = response.json()["reference"]
+            if method == "BRANCH":
+                w.desk = response.json()["id"]
+            else:
+                w.visit = response.json()["id"]
+                route = f"{w.url}/bookings/{w.visit}/collector/{w.users[4].id}"
+                assert (await w.api.put(route, headers=w.h[3])).status_code == 200
+        if desktop:
+            with psycopg.connect(w.admin) as setup:
+                setup.execute("""INSERT INTO branch_sandbox.branch_invoices
+                    (id,laboratory_id,branch_id,status,total_amount,paid_amount,revision)
+                    VALUES (%s,%s,%s,'UNPAID',10,0,1)""",(uuid4(),w.lab.id,w.sites[0].id))
+                setup.execute("""UPDATE booking_sandbox.bookings SET starts=now()-interval '1 minute',
+                    ends=now()+interval '30 minutes' WHERE id=%s""",(w.visit,))
     async with seeded_world() as outside:
-        await asyncio.to_thread(run_browser, world, tmp_path, PASS, outside.users[5].email)
+        await asyncio.to_thread(run_browser, world, tmp_path, PASS, outside.users[5].email, outside.factors[5][0])
+        if os.environ.get("BIFIX_HTTPS")=="1" and os.environ.get("AAROGEN_GATEWAY002_LIVE")=="1":
+            from integration_restore import rehearse
+            await asyncio.to_thread(rehearse,world,tmp_path,mobile=bool(os.environ.get("AAROGEN_ANDROID005_EMULATOR")))
 
 
 @pytest.mark.asyncio
@@ -582,6 +768,8 @@ async def named_bench_processing(w,keys):
     accepted=await qc_review()
     assert accepted.status_code==200,accepted.text
     report,active_policy=await verify_and_release(w,order,review,policy,keys)
+    if getattr(w,"clinical005",False):
+        return report
     assert (await w.api.post(active_policy+"/REVOKED",headers=w.h[7])).status_code==200
     assert (await qc_review()).status_code==409
     with psycopg.connect(w.admin) as fixture:
@@ -809,6 +997,9 @@ async def verify_and_release(w, order, review, policy, keys):
     assert sorted(r.status_code for r in (first,second))==[201,409],[first.text,second.text]
     report=next(r.json()["id"] for r in (first,second) if r.status_code==201)
 
+    if getattr(w,"clinical005",False):
+        w.signer, w.public, w.order, w.original_pdf = private, public, order, pdf.content
+        return report,active_policy
     new_private,new_public=crypto.generate_ed25519_keypair()
     new_proof=crypto.sign_report_ed25519(f"enroll:{path}:{w.lab.id}:{new_public.hex()}".encode(),new_private)
     next_key={**enrollment,"public_key_hex":new_public.hex(),"proof_of_possession_b64":new_proof}
@@ -841,6 +1032,8 @@ async def verify_and_release(w, order, review, policy, keys):
         crypto.decrypt_aes_gcm(base64.b64encode(corrupt).decode(),bundle["nonce"],plain)
     assert crypto.verify_report_ed25519(bundle["metadata_payload"].encode(),bundle["signature_ed25519"],public)
     from session_helpers import enroll_doctor_key
+    from session_helpers import activate_test_factor
+    await activate_test_factor(w.api, w.h[6], PASS)
     doctor_private,doctor_public=crypto.generate_x25519_keypair()
     enrolled=await enroll_doctor_key(w.api,w.h[6],str(w.users[6].id),doctor_private,doctor_public)
     assert enrolled.status_code in (200,201),enrolled.text

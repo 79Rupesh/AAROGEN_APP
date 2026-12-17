@@ -1,0 +1,7 @@
+# ANDROID-005 | Billing boundaries
+
+A receptionist opens the specific booking in operations.dart, reviews reserved test lines, appointment total and collection mode, confirms the Health ID and receives the server order. The detail view reloads invoice ID, payment state and due from the order-linked workflow. FastAPI issue_invoice derives the lab and order. Payment uses a request identifier, explicit amount and CASH mode. The recording endpoint validates the invoice and balance. A lost response requires a reload to reconcile status. The client does not queue automatic financial retries.
+
+UNBILLED, UNPAID, PARTIALLY_PAID and PAID are booking ledger states. An entry is a record of payment. Independent provider authorization, settlement, failure and refund states are unavailable. No online success or receipt is synthesized. Booking items come from the reserved snapshot. A separate tax invoice PDF, discount editing and provider receipt viewer are outstanding.
+
+The operations projection returns up to 50 branch_sandbox.branch_invoices with status, total, paid and revision. These are distinct from lab_invoices in booking workflow. Branch void requires zero paid, UNPAID, a reason, fresh authority, request UUID and expected revision. The existing handler performs the atomic recheck and audit. A branch invoice action cannot void a booking payment. See test_android005_staff_boundaries for denial, successful void and replay and test_chromium_booking_to_signed_report for actual billing.

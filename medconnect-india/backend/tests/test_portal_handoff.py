@@ -29,6 +29,8 @@ async def test_clinical_history_requires_explicit_consent_and_independent_verifi
             for name in ["Patient", "Doctor", "Reviewer", "Other"]
         ]
         patient.global_patient_id = identity.id
+        from app.core.security import hash_password
+        doctor.password_hash = hash_password("TEST-ONLY-Doctor!23")
         doctor.is_doctor = True
         doctor.doctor_nmc_number = ref
         reviewer.is_platform_admin = True
@@ -69,6 +71,8 @@ async def test_clinical_history_requires_explicit_consent_and_independent_verifi
     patient_h, doctor_h, admin_h, other_h = [
         await headers(u) for u in (patient, doctor, reviewer, other)
     ]
+    from session_helpers import activate_test_factor
+    await activate_test_factor(client, doctor_h, "TEST-ONLY-Doctor!23")
     queue = "/api/v1/doctors/verification-queue"
     assert (await client.get(queue, headers=doctor_h)).status_code == 403
     profile = next(

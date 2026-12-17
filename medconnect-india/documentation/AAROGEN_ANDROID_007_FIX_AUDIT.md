@@ -1,0 +1,7 @@
+# ANDROID-007-FIX | Handover audit
+
+13 December 2026. In medconnect-india the initial git status showed 78 modified and 195 untracked files. The existing root pytest cache was inaccessible. No applicable AGENTS.md was found. No reset, cleanup of original artifacts, replacement backend or database migration. No other Tauri project was found in the workspace.
+
+Reviewed documentation/AAROGEN_DEVELOPMENT_CHECKPOINT.md through the 007 export receipt, the 007 closure, performance reports, security scan, test, APK and release reports, remaining work, Android 005/006 and CLINICAL-005 closures, the available CLINICAL-004 test and remaining-work reports, SECURITY-001/FIX audits and test reports, the system and multiplatform architecture and implementation tracker. There is no separate CLINICAL-004 closure file. Read the Android entry, guard, HTTP, authentication, Kotlin bridges, clinical integration harness, backend-nest/test/run_parity.py and .github/workflows/security.yml.
+
+The historical debug, three split test builds, test bundle and ZIP are present. 14 APKs at the top level including build 10. See FIX_APK_BUILD. The source ZIP SHA-256 3302BFD1553B9B982487CDA724F42440095D6507C00E45F71B984ADBA3D184FB matched and python -m zipfile -t passed. The previous results remain historical. The new stability runs use the actual checksum-matched APK. python -m alembic heads from backend reported 0028_android_006. No production operation. The isolated API 30 AVD is not physical evidence.

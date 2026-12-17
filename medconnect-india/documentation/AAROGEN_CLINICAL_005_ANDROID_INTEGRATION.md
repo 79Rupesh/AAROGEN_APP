@@ -1,0 +1,8 @@
+# Native Flutter integration | debug sandbox
+
+The existing package com.aarogen.health and its account-scoped session controller are reused. No added permissions or persistent plaintext PDFs are required.
+
+* Patient records use `apps/android/lib/features/patient/medical_records.dart`, `report_version.dart` and `report_crypto.dart`. The list uses server versions, including superseded and stop labels. Sensitive viewing uses the vault, a fresh authorized fetch, signature and hash verification and the private PDF widget.
+* Doctor history in `lib/features/doctor/clinical_panels.dart` shows the same warnings. DoctorVault retrieves a consent-bound capsule for this report, validates recipient key, associated data, consent expiry and signed metadata, then confirms authorization before returning bytes. A grant previously used for V1 is insufficient to decrypt V2.
+* `lib/features/lab/correction_work.dart` and `lab_repository.dart` restrict author commands to technician requests, clarification answers, saves and submissions. Existing review and submit confirmation is reused. Workspace changes reset correction state. The operations view uses counts. Pathologist tasks show the assigned stage and workstation restriction. No laboratory signing, clinical verification or withdrawal authority was added to Flutter.
+* `test/clinical005_test.dart` covers version display, Hindi, denial states and a mocked technician confirmation. `integration_test/doctor004_test.dart` and `lab005_live.dart` use a disposable database, session-scoped fixtures, a real encrypted PDF and the native renderer. See the E2E report for actual execution scope. An integration-test binary and the exported debug APK are distinct builds.

@@ -126,6 +126,8 @@ async def test_doctor_portal_and_patient_consent_full_lifecycle(client: AsyncCli
     assert enr.json()["is_doctor"] is True
     assert enr.json()["is_doctor_verified"] is False
 
+    from session_helpers import activate_test_factor
+    await activate_test_factor(client, doc_h, "DocPass!2026")
     # 4. Doctor cannot access reports BEFORE consent (403)
     assert (await client.get(f"/api/v1/doctors/reports/{rep1_id}/encrypted", headers=doc_h)).status_code == 403
     assert (await client.get("/api/v1/doctors/patients", headers=doc_h)).json() == []

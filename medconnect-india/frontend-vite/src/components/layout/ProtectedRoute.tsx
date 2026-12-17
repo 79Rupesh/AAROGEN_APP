@@ -4,7 +4,7 @@ import { useAuth } from "@/lib/auth/AuthContext";
 import { getActiveLabMembership, getDefaultRouteForUser } from "@/lib/auth/navigation";
 import { LoadingState, ErrorState } from "@/components/ui/States";
 
-type PortalScope = "patient" | "doctor" | "lab";
+type PortalScope = "patient" | "doctor" | "lab" | "admin";
 
 interface ProtectedRouteProps {
   portal: PortalScope;
@@ -76,6 +76,13 @@ export function ProtectedRoute({ portal, allowedLabRoles, children }: ProtectedR
           </div>
         );
       }
+    }
+    return <>{children}</>;
+  }
+
+  if (portal === "admin") {
+    if (!user.is_platform_admin) {
+      return <Navigate to={getDefaultRouteForUser(user)} replace />;
     }
     return <>{children}</>;
   }

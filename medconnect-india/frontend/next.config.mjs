@@ -1,6 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
+  ...(process.env.NEXT_DIST_DIR === '.next-bifix' ? { experimental: { cpus: 1 } } : {}),
   distDir: process.env.NEXT_DIST_DIR || '.next',
   reactStrictMode: true,
   poweredByHeader: false,

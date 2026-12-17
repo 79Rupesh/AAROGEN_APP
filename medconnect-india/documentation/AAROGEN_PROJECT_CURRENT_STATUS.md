@@ -18,3 +18,11 @@
 3. **Web Frontend Production Selection:** Both `frontend/` (Next.js) and `frontend-vite/` (React + TypeScript + Vite) coexist; production cutover must designate the primary portal build and retire or proxy legacy routes cleanly.
 4. **Notification Delivery & Branding:** `SMS_PROVIDER=mock` in tests; live Twilio/SMTP delivery receipts, notification outbox/retry status, and final production branding/legal origins remain unverified in live environments.
 5. **Android Environment Config (`apps/android/lib/app/configuration.dart`):** Enforces `AAROGEN_ENV` (`emulator`, `local`, `sandbox`, `staging`, `production`), rejects `development && !debug`, and restricts HTTP to loopback. Production builds require signed release keystore (not Android Debug `CN=Android Debug`) and HTTPS `AAROGEN_API_BASE_URL` / `AAROGEN_LEGAL_ORIGIN`.
+
+
+## 12 December 2026 | CLINICAL-005 | VERIFIED WITH LIMITATIONS
+
+The isolated FastAPI booking service now supports reasoned correction, immutable drafts and issued versions, independent clinical review, QC revalidation, workstation Ed25519 signing, patient and consent-bound Doctor access, withdrawal and a wrong-identity hold. In-app notices are filtered on every refresh. A real Chromium and Android emulator journey exercised both encrypted PDF versions. The separately verified com.aarogen.health 0.7.0+8 debug package passed the installed staff check. See [A-Z closure](AAROGEN_CLINICAL_005_CLOSURE.md), [test report](AAROGEN_CLINICAL_005_TEST_REPORT.md) and [remaining work](AAROGEN_CLINICAL_005_REMAINING_WORK.md). Physical device NOT EXECUTED. Production BLOCKED. No real data, production activation or external delivery.
+
+
+## ANDROID-006 | 13 December 2026 | VERIFIED WITH LIMITATIONS in the isolated development environment. com.aarogen.health 0.8.0+9, 214216197 bytes. SHA-256 `B30B2712DE7A9B93C6678B1DE404294D10DB6747C5EF34ABA4B682135492875D`. 71 Flutter, 8 notification and 3 CLINICAL-005 tests passed. The native Patient V1/V2 integration and installed staff smoke passed. External delivery and production BLOCKED. Physical acceptance NOT EXECUTED. See AAROGEN_ANDROID_006_CLOSURE.md.

@@ -24,13 +24,15 @@ async def tasks(db, lab, site, user, barcode=None):
         """
         SELECT DISTINCT s.barcode,s.status AS sample_status,o.id AS order_id,
             r.id AS result_id,r.parameter_code,r.parameter_name,r.status AS result_status,r.unit,
-            r.flag,r.applied_range,q.outcome AS qc_outcome
+            r.flag,r.applied_range,q.outcome AS qc_outcome,r.raw_machine_value AS observed,
+            src.serial AS analyzer_serial
         FROM branch_sandbox.branch_work_handoffs h
         JOIN branch_sandbox.branch_record_origins g ON (g.laboratory_id,g.id)=(h.laboratory_id,h.record_origin_id)
         JOIN laboratory_memberships m ON (m.laboratory_id,m.user_id)=(h.laboratory_id,h.assigned_user_id)
         JOIN test_orders o ON (o.tenant_id,o.id)=(g.laboratory_id,g.record_id)
         JOIN samples s ON (s.tenant_id,s.order_id)=(o.tenant_id,o.id)
         JOIN test_results r ON (r.tenant_id,r.order_id,r.sample_id)=(s.tenant_id,s.order_id,s.id)
+        LEFT JOIN booking_sandbox.result_source src ON src.lab=:lab AND src.site=:site AND src.result=r.id
         LEFT JOIN LATERAL (SELECT outcome FROM booking_sandbox.quality_decision WHERE lab=:lab AND site=:site
              AND result=r.id ORDER BY at DESC,id DESC LIMIT 1) q ON true
         WHERE h.laboratory_id=:lab AND h.receiving_branch_id=:site AND h.assigned_user_id=:actor
@@ -69,6 +71,13 @@ async def receive(lab: UUID, site: UUID, barcode: str, user: Actor, db: DB):
                             {"lab":lab,"order":entries[0]["order_id"]})
     if custody and custody!="HANDED_OVER":
         raise HTTPException(409,"Collector handoff required before laboratory receipt")
+    # Record only the branch that actually received this sample. The existing
+    # diagnostics transaction commits these IDs or rolls them back with receipt.
+    from .gateway import scope
+    await scope(db,site)
+    for row in entries:
+        await db.execute(text("""INSERT INTO gateway_test.receipt(lab,site,result,actor)
+            VALUES(:l,:s,:r,:u) ON CONFLICT DO NOTHING"""),dict(l=lab,s=site,r=row["result_id"],u=user.id))
     await record_audit_event(
         db, "BOOKING_SAMPLE_RECEIVED", user.id, lab, details={"branch": site}
     )
@@ -112,6 +121,11 @@ async def result(
         or row["result_status"] != "RAW_MACHINE_UNVERIFIED"
     ):
         raise HTTPException(409, "Sample or result is outside the entry stage")
+    from .gateway import scope
+    await scope(db,site)
+    if db.info.get("gateway_result") != row["result_id"] and await db.scalar(
+        text("SELECT true FROM gateway_test.slot WHERE result=:r"),{"r":row["result_id"]}):
+        raise HTTPException(409,"Use assigned staging review for gateway results")
     if not data.raw_value.strip() or (row["unit"] and data.unit != row["unit"]):
         raise HTTPException(422, "Enter an observed value in the configured unit")
     if not await db.scalar(

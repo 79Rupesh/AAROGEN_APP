@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -27,6 +29,31 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+    }
+
+    // Drop only the optional Vulkan validation tooling in compact debug packages.
+    // Debuggers can leave the switch unset for GPU validation builds.
+    if (System.getenv("AAROGEN_COMPACT_DEBUG") == "1") {
+        packaging.jniLibs.excludes.add("**/libVkLayer_khronos_validation.so")
+    }
+
+    buildTypes {
+        release {
+            // Offline packaging exercise only, no credentials or configured origins.
+            if (System.getenv("AAROGEN_PACKAGING_TEST") == "1") {
+                val definitions = (project.findProperty("dart-defines") as? String).orEmpty()
+                require(definitions.split(",").none {
+                    String(Base64.getDecoder().decode(it)).startsWith("AAROGEN_")
+                }) { "Test signing requires an unconfigured application" }
+                signingConfig = signingConfigs.getByName("debug")
+            }
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
     }
 
 }

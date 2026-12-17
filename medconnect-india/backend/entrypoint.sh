@@ -42,6 +42,7 @@ EOF
 if [ -n "$MIGRATION_DATABASE_URL" ]; then
     echo "Executing Alembic database migrations with dedicated migration role..."
     DATABASE_URL="$MIGRATION_DATABASE_URL" alembic upgrade head
+    unset MIGRATION_DATABASE_URL
     echo "[OK] Database migrations completed successfully."
 else
     echo "[WARN] MIGRATION_DATABASE_URL not set. Skipping automatic in-container migration."

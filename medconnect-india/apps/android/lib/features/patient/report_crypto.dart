@@ -104,8 +104,9 @@ Future<Uint8List> _unwrap(JsonMap capsule, Uint8List seed) async {
 Future<Uint8List> openVerifiedReport(
   JsonMap listed,
   JsonMap bundle,
-  Uint8List seed,
-) async {
+  Uint8List seed, {
+  ({String owner, String patient, String consent, JsonMap key})? doctor,
+}) async {
   Uint8List? plaintext;
   Uint8List? dek;
   SecretKey? documentKey;
@@ -114,9 +115,15 @@ Future<Uint8List> openVerifiedReport(
             field<String>(bundle, 'report_id') ||
         field<String>(listed, 'report_number') !=
             field<String>(bundle, 'report_number') ||
-        listed['has_patient_capsule'] != true ||
+        (doctor == null && listed['has_patient_capsule'] != true) ||
         seed.length != 32 ||
         !{'FINAL', 'AMENDED'}.contains(listed['status'])) {
+      throw const FormatException();
+    }
+    if ((listed['lifecycle'] != null &&
+            listed['lifecycle'] != bundle['lifecycle']) ||
+        (bundle['lifecycle'] != null &&
+            !{'CURRENT', 'SUPERSEDED'}.contains(bundle['lifecycle']))) {
       throw const FormatException();
     }
     final digest = field<String>(bundle, 'content_sha256').toLowerCase();
@@ -135,8 +142,41 @@ Future<Uint8List> openVerifiedReport(
         bundle['report_version'] != listed['version']) {
       throw const FormatException();
     }
+    final capsule = object(
+      bundle[doctor == null ? 'key_capsule' : 're_encrypted_key_capsule'],
+    );
+    if (doctor != null) {
+      final key = doctor.key;
+      final fingerprint = field<String>(key, 'key_fingerprint');
+      final keyVersion = field<int>(key, 'key_version');
+      final aad =
+          'medconnect:v1:consent=${doctor.consent}:patient=${doctor.patient}:doctor=${doctor.owner}'
+          ':report=${listed['report_id']}:dkey_ver=$keyVersion:dkey_fp=$fingerprint';
+      if (bundle['decryption_allowed'] != true ||
+          bundle['has_re_encrypted_capsule'] != true ||
+          bundle['order_id'] != field<String>(listed, 'order_id') ||
+          bundle['tenant_id'] != field<String>(listed, 'tenant_id') ||
+          bundle['consent_id'] != doctor.consent ||
+          listed['consent_id'] != doctor.consent ||
+          !DateTime.parse(field<String>(listed, 'consent_expires_at'))
+              .isAfter(DateTime.now()) ||
+          key['status'] != 'ACTIVE' ||
+          status != 'ACTIVE' ||
+          listed['version'] == null ||
+          listed['content_sha256'] != digest ||
+          await publicKeyForSeed(seed) != key['public_key_b64'] ||
+          capsule['doctor_key_id'] != field<String>(key, 'id') ||
+          capsule['doctor_key_version'] != keyVersion ||
+          capsule['doctor_key_fingerprint'] != fingerprint ||
+          capsule['aad_context'] != aad) {
+        throw const FormatException();
+      }
+    }
     if (payload.startsWith('aarogen-report:')) {
-      final recipient = await publicKeyForSeed(seed);
+      final recipient = doctor == null
+          ? await publicKeyForSeed(seed)
+          : field<String>(bundle, 'patient_public_key');
+      b64Bytes(recipient, length: 32);
       final order = field<String>(listed, 'order_id');
       final tenant = field<String>(listed, 'tenant_id');
       final expected = 'aarogen-report:v1:$tenant:$order:$recipient:$digest';
@@ -144,10 +184,44 @@ Future<Uint8List> openVerifiedReport(
           payload.startsWith('$expected:amends:') &&
           RegExp(r'^[a-f0-9-]{36}:[a-f0-9]{64}$')
               .hasMatch(payload.substring(expected.length + 8));
-      if (status != 'ACTIVE' ||
-          (version == 1
-              ? payload != expected
-              : version is! int || version < 2 || !amendment)) {
+      if (status != 'ACTIVE') throw const FormatException();
+      if (payload.startsWith('aarogen-report:v2:') ||
+          listed['issuance'] != null ||
+          bundle['issuance'] != null) {
+        final meta = object(bundle['issuance']);
+        final item = object(listed['issuance']);
+        const keys = [
+          'id',
+          'number',
+          'source',
+          'key',
+          'site',
+          'challenge',
+          'issued',
+          'context',
+        ];
+        if (version is! int ||
+            version < 2 ||
+            meta['number'] != version ||
+            meta['id'] != listed['report_id'] ||
+            bundle['order_id'] != order ||
+            bundle['tenant_id'] != tenant ||
+            keys.any((k) => meta[k] == null || meta[k] != item[k]) ||
+            payload !=
+                [
+                  'aarogen-report',
+                  'v2',
+                  tenant,
+                  order,
+                  recipient,
+                  digest,
+                  for (final key in keys) meta[key],
+                ].join(':')) {
+          throw const FormatException();
+        }
+      } else if (version == 1
+          ? payload != expected
+          : version is! int || version < 2 || !amendment) {
         throw const FormatException();
       }
     } else {
@@ -173,7 +247,7 @@ Future<Uint8List> openVerifiedReport(
     )) {
       throw const FormatException();
     }
-    dek = await _unwrap(object(bundle['key_capsule']), seed);
+    dek = await _unwrap(capsule, seed);
     if (dek.length != 32) throw const FormatException();
     documentKey = SecretKeyData(dek);
     final encrypted = b64Bytes(

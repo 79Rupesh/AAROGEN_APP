@@ -156,4 +156,54 @@ final class PatientRepository {
   Future<void> saveProfile(JsonMap data, Future<void> cancel) async {
     await request('PUT', '/patients/me/profile', cancel, json: data);
   }
+
+  // CLINICAL-004: Consultations, Prescriptions, and Doctor Appointments
+  Future<List<JsonMap>> consultations(Future<void> cancel) async =>
+      rows(await request('GET', '/patients/me/consultations', cancel), (v) => v);
+
+  Future<List<JsonMap>> prescriptions(Future<void> cancel) async =>
+      rows(await request('GET', '/patients/me/prescriptions', cancel), (v) => v);
+
+  Future<JsonMap> prescriptionPdf(String id, Future<void> cancel) async =>
+      object(await request('GET', '/patients/me/prescriptions/$id/pdf', cancel));
+
+  Future<List<JsonMap>> doctorAvailability(
+    String doctorId,
+    Future<void> cancel,
+  ) async =>
+      rows(await request('GET', '/doctors/$doctorId/availability', cancel), (v) => v);
+
+  Future<JsonMap> bookDoctorAppointment(
+    String slotId,
+    String reason,
+    String idempotencyKey,
+    Future<void> cancel,
+  ) async => object(
+    await request(
+      'POST',
+      '/appointments/doctors',
+      cancel,
+      json: {
+        'slot_id': slotId,
+        'reason': reason.trim(),
+        'idempotency_key': idempotencyKey,
+      },
+    ),
+  );
+
+  Future<List<JsonMap>> doctorAppointments(Future<void> cancel) async =>
+      rows(await request('GET', '/patients/me/appointments', cancel), (v) => v);
+
+  Future<JsonMap> cancelDoctorAppointment(
+    String id,
+    String reason,
+    Future<void> cancel,
+  ) async => object(
+    await request(
+      'POST',
+      '/appointments/doctors/$id/cancel',
+      cancel,
+      json: {'reason': reason.trim()},
+    ),
+  );
 }

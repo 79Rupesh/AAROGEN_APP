@@ -1,3 +1,5 @@
+import { recalled } from "@/lib/reportLifecycle";
+import { VersionNotice } from "@/components/VersionNotice";
 import { useCallback, useEffect, useState } from "react";
 import { Lock } from "lucide-react";
 import { Button } from "@/components/ui/Button";
@@ -56,6 +58,7 @@ export function DoctorReportsPage() {
                       {rep.report_number} · {rep.patient_name}
                     </span>
                     <StatusBadge tone="success">Signed</StatusBadge>
+                    <VersionNotice item={rep}/>
                   </div>
                   <p className="text-aarogen-muted">
                     {rep.laboratory_name} · Order #{rep.order_number || rep.order_id.slice(0, 8)} ·
@@ -67,7 +70,7 @@ export function DoctorReportsPage() {
                   </p>
                 </div>
 
-                <Button size="sm" variant="outline" onClick={() => setActiveReport(rep)}>
+                <Button disabled={recalled(rep)} size="sm" variant="outline" onClick={() => setActiveReport(rep)}>
                   <Lock className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Decrypt &amp; View</span>
                 </Button>

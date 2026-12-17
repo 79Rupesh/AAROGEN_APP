@@ -42,3 +42,21 @@ Snapshot dated 8 December 2026. Status is for the approved target architecture. 
 | 15. Deployment | BLOCKED | Requires compatible release build, representative restore, deployment credentials, TLS and approved cutover. |
 
 Task-level details are in [the remaining-work tracker](AAROGEN_REMAINING_WORK.md).
+
+
+## ANDROID-004 | 12 December 2026
+
+Phases 0 through 17 are recorded in [the milestone report](AAROGEN_ANDROID_004_CLOSURE.md). Software implementation, isolated security verification and emulator acceptance are VERIFIED WITH LIMITATIONS. Physical-device acceptance is NOT EXECUTED. Production release is BLOCKED. Missing or restricted clinical workflows remain listed in [the feature status](AAROGEN_ANDROID_004_REMAINING_WORK.md).
+
+
+## ANDROID-005 | 12 December 2026
+
+Software, clinical sandbox and Android emulator acceptance VERIFIED WITH LIMITATIONS. Security verification PARTIAL. Physical device NOT EXECUTED. Production BLOCKED. No release publication. Preserved 0026_clinical_004 and prior verified APKs. See [closure](AAROGEN_ANDROID_005_CLOSURE.md) for role boundaries, exact evidence and follow-up work.
+
+
+## 12 December 2026 | CLINICAL-005 | VERIFIED WITH LIMITATIONS
+
+The isolated FastAPI booking service now supports reasoned correction, immutable drafts and issued versions, independent clinical review, QC revalidation, workstation Ed25519 signing, patient and consent-bound Doctor access, withdrawal and a wrong-identity hold. In-app notices are filtered on every refresh. A real Chromium and Android emulator journey exercised both encrypted PDF versions. The separately verified com.aarogen.health 0.7.0+8 debug package passed the installed staff check. See [A-Z closure](AAROGEN_CLINICAL_005_CLOSURE.md), [test report](AAROGEN_CLINICAL_005_TEST_REPORT.md) and [remaining work](AAROGEN_CLINICAL_005_REMAINING_WORK.md). Physical device NOT EXECUTED. Production BLOCKED. No real data, production activation or external delivery.
+
+
+## ANDROID-006 | 13 December 2026 | VERIFIED WITH LIMITATIONS in the isolated development environment. com.aarogen.health 0.8.0+9, 214216197 bytes. SHA-256 `B30B2712DE7A9B93C6678B1DE404294D10DB6747C5EF34ABA4B682135492875D`. 71 Flutter, 8 notification and 3 CLINICAL-005 tests passed. The native Patient V1/V2 integration and installed staff smoke passed. External delivery and production BLOCKED. Physical acceptance NOT EXECUTED. See AAROGEN_ANDROID_006_CLOSURE.md.

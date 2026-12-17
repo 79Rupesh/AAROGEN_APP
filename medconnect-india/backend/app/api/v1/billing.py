@@ -149,13 +149,21 @@ async def record_payment(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    # Serialize on the order row. Financial ledger rows are immutable for the runtime role.
-    order = await db.scalar(
-        text("""SELECT o.id FROM test_orders o JOIN lab_invoices i ON i.order_id=o.id
-        WHERE i.id=:invoice FOR UPDATE OF o"""),
-        {"invoice": invoice_id},
+    # Serialize on shared invoice advisory lock + order row (shared with online payment capture).
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:inv_key, 0))"),
+        {"inv_key": str(invoice_id)},
     )
-    if not order:
+    order_row = (
+        await db.execute(
+            text(
+                """SELECT o.id, i.branch_id FROM test_orders o JOIN lab_invoices i ON i.order_id=o.id
+        WHERE i.id=:invoice FOR UPDATE OF o"""
+            ),
+            {"invoice": invoice_id},
+        )
+    ).first()
+    if not order_row:
         raise HTTPException(404, "Invoice not found.")
     args = {
         "invoice": invoice_id,
@@ -191,6 +199,35 @@ async def record_payment(
         ),
         args,
     )
+    from app.services.finance_gateway import to_minor_units
+    from app.services.finance_service import JournalLine, post_balanced_journal
+
+    amt_minor = to_minor_units(data.amount)
+    if amt_minor > 0:
+        await post_balanced_journal(
+            db,
+            tenant_id=laboratory_id,
+            branch_id=order_row.branch_id,
+            reference_type="MANUAL_PAYMENT",
+            reference_id=receipt,
+            created_by=user.id,
+            lines=[
+                JournalLine(
+                    entry_type="PAYMENT_RECEIPT",
+                    account_code=f"1000_COUNTER_{data.mode}",
+                    debit_minor=amt_minor,
+                    credit_minor=0,
+                    description=f"Manual {data.mode} payment for invoice {invoice_id}",
+                ),
+                JournalLine(
+                    entry_type="INVOICE_RECEIVABLE",
+                    account_code="1200_ACCOUNTS_RECEIVABLE",
+                    debit_minor=0,
+                    credit_minor=amt_minor,
+                    description=f"Invoice {invoice_id} counter settlement",
+                ),
+            ],
+        )
     await record_audit_event(
         db,
         "PAYMENT_RECORDED",
@@ -624,6 +661,10 @@ async def cancel_invoice(
     }
     if len(args["reason"]) < 3:
         raise HTTPException(422, "Provide a cancellation reason.")
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:inv_key, 0))"),
+        {"inv_key": str(invoice_id)},
+    )
     if not await db.scalar(
         text(
             "SELECT o.id FROM test_orders o JOIN lab_invoices i ON i.order_id=o.id WHERE i.id=:id FOR UPDATE OF o"

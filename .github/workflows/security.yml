@@ -1,0 +1,46 @@
+name: AAROGEN Security Gates
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  python-and-export-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install security scanners
+        run: pip install bandit pip-audit
+      - name: Run Bandit SAST
+        run: bandit -r medconnect-india/backend/app -ll
+      - name: Run pip-audit
+        run: pip-audit -r medconnect-india/backend/requirements.txt
+      - name: Verify clean source export
+        run: python -u medconnect-india/scripts/export_clean_source.py --out /tmp/aarogen-export.zip
+
+  web-supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Audit Vite and Next.js dependencies
+        run: |
+          npm --prefix medconnect-india/frontend-vite audit --omit=dev
+          npm --prefix medconnect-india/frontend audit --omit=dev
+          npm --prefix medconnect-india/backend-nest audit --omit=dev
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

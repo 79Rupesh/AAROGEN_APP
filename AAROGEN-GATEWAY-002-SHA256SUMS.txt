@@ -1,0 +1,9 @@
+c65ce5d27248800bb17d9c17d6d07bc1538640908e1cbc4dd80c41dbbbd16990  medconnect-india/apps/desktop/build/verified/AAROGEN-DESKTOP-002-FIX.exe
+b5b98c62a6a0231b7d08221ebd46b8a4172c0c58b38ab334b1b68f6ccbe893f0  medconnect-india/apps/desktop/build/verified/AAROGEN-DESKTOP-002-FIX-setup.exe
+02a6feac3adf45c257b317accd89f1932c990231759b484ed4c987da913fe2c0  medconnect-india/apps/desktop/build/verified/AAROGEN-GATEWAY-002-DESKTOP.exe
+9c92082086fe0646563995f105e97c054f7785e96edf3cc2c96b81d5b1ab88d4  medconnect-india/apps/desktop/build/verified/AAROGEN-GATEWAY-002-DESKTOP-setup.exe
+11d34c77caf1b52fed63f8c9349967360a4e2bcc88614edf3ead3780943817d9  medconnect-india/apps/desktop/build/verified/AAROGEN-DESKTOP-002.exe
+5479b250957578c64daebe4d150ad4016be38b51778c4341ab976fc4866bf82b  medconnect-india/apps/desktop/build/verified/AAROGEN-DESKTOP-002-setup.exe
+c6addf635d09e15ef0602e36355eaca78be6b3fbf6a22881cb87cd1c8e577f1c  medconnect-india/apps/android/build/verified/AAROGEN-ANDROID-007-FIX-02-debug.apk
+42f4d78c7df959f087a86fe868afad8b887582b5ca2fca93c4c6dca4c6976e81  AAROGEN-GATEWAY-002-TEST-ONLY.pyz
+6f41de5fdf3f785b233304754da361e8c5c6eaff321c39fbf6246e979638e4db  AAROGEN-GATEWAY-002-source.zip

@@ -66,7 +66,14 @@ Future<JsonMap> resolveHealthCard(
 }
 
 class HealthCardScanner extends StatefulWidget {
-  const HealthCardScanner(this.session, {super.key});
+  const HealthCardScanner(
+    this.session, {
+    super.key,
+    this.resolver,
+    this.onSample,
+  });
+  final Future<JsonMap> Function(String)? resolver;
+  final void Function(String)? onSample;
 
   final SessionController session;
 
@@ -120,7 +127,9 @@ class _HealthCardScannerState extends State<HealthCardScanner>
     final candidates = capture.barcodes
         .where(
           (code) =>
-              code.format == BarcodeFormat.qrCode && code.rawValue != null,
+              (widget.onSample != null ||
+                  code.format == BarcodeFormat.qrCode) &&
+              code.rawValue != null,
         )
         .map((code) => code.rawValue!)
         .toSet();
@@ -132,11 +141,17 @@ class _HealthCardScannerState extends State<HealthCardScanner>
     final action = _cancel;
     try {
       if (candidates.length != 1) throw const ApiFailure(ApiProblem.validation);
-      final identity = await resolveHealthCard(
-        widget.session,
-        candidates.single,
-        action.future,
-      );
+      if (widget.onSample case final onSample?) {
+        onSample(candidates.single);
+        return;
+      }
+      final identity = widget.resolver != null
+          ? await widget.resolver!(scannedHealthId(candidates.single))
+          : await resolveHealthCard(
+              widget.session,
+              candidates.single,
+              action.future,
+            );
       if (mounted && identical(action, _cancel)) {
         setState(() => _identity = identity);
       }
@@ -182,13 +197,22 @@ class _HealthCardScannerState extends State<HealthCardScanner>
         ] else
           FilledButton.icon(
             icon: const Icon(Icons.qr_code_scanner),
-            label: Text(words('Scan Health ID')),
+            label: Text(
+              words(widget.onSample == null ? 'Scan Health ID' : 'Scan sample'),
+            ),
             onPressed: _busy
                 ? null
                 : () => setState(() {
                     _close();
                     _camera = MobileScannerController(
-                      formats: const [BarcodeFormat.qrCode],
+                      formats: widget.onSample == null
+                          ? const [BarcodeFormat.qrCode]
+                          : const [
+                              BarcodeFormat.qrCode,
+                              BarcodeFormat.code128,
+                              BarcodeFormat.code39,
+                              BarcodeFormat.dataMatrix,
+                            ],
                     );
                   }),
           ),

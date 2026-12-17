@@ -11,7 +11,39 @@ class PrivatePdf extends StatefulWidget {
   State<PrivatePdf> createState() => _PrivatePdfState();
 }
 
-class _PrivatePdfState extends State<PrivatePdf> {
+class _PrivatePdfState extends State<PrivatePdf> with WidgetsBindingObserver {
+  int _generation = 0;
+  bool _closed = false;
+
+  void _wipe(Uint8List document) {
+    _generation++;
+    _closed = true;
+    _clearImage();
+    document.fillRange(0, document.length, 0);
+    _pages = 0;
+    _pending = false;
+  }
+
+  @override
+  void didUpdateWidget(PrivatePdf oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.document, widget.document)) {
+      _wipe(oldWidget.document);
+      _closed = false;
+      _show(0);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_closed &&
+        (state == AppLifecycleState.hidden ||
+            state == AppLifecycleState.paused ||
+            state == AppLifecycleState.detached)) {
+      setState(() => _wipe(widget.document));
+    }
+  }
+
   static const _channel = MethodChannel('aarogen/private_pdf');
   MemoryImage? _image;
   int _index = 0;
@@ -22,6 +54,7 @@ class _PrivatePdfState extends State<PrivatePdf> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _show(0);
   }
 
@@ -34,7 +67,8 @@ class _PrivatePdfState extends State<PrivatePdf> {
   }
 
   Future<void> _show(int index) async {
-    if (_pending) return;
+    if (_pending || _closed) return;
+    final generation = _generation;
     setState(() {
       _pending = true;
       _error = false;
@@ -49,7 +83,7 @@ class _PrivatePdfState extends State<PrivatePdf> {
       if (channelImage == null || count == null || count < 1) {
         throw const FormatException();
       }
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       // Flutter may expose channel message bytes as a read-only view.
       final image = Uint8List.fromList(channelImage);
       setState(() {
@@ -59,67 +93,76 @@ class _PrivatePdfState extends State<PrivatePdf> {
         _image = MemoryImage(image);
       });
     } catch (_) {
-      if (mounted) {
+      if (mounted && generation == _generation) {
         setState(() {
           _clearImage();
           _error = true;
         });
       }
     } finally {
-      if (mounted) setState(() => _pending = false);
+      if (mounted && generation == _generation) {
+        setState(() => _pending = false);
+      }
     }
   }
 
   @override
   void dispose() {
-    _clearImage();
-    widget.document.fillRange(0, widget.document.length, 0);
+    WidgetsBinding.instance.removeObserver(this);
+    _wipe(widget.document);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final words = Words.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 12,
-      children: [
-        if (_pending) const LinearProgressIndicator(),
-        if (_error) Text(words('The verified PDF could not be rendered.')),
-        if (_image case final image?)
-          SizedBox(
-            height: 470,
-            child: InteractiveViewer(
-              maxScale: 5,
-              child: Image(
-                image: image,
-                fit: BoxFit.contain,
-                semanticLabel: words('Verified PDF page'),
+    if (_closed) return Text(words('Reopen the report to verify access.'));
+    // The patient timeline scrolls vertically and supplies no height bound.
+    // In the full-screen viewer reserve the actual height of the controls.
+    return LayoutBuilder(
+      builder: (context, bounds) => SizedBox(
+        height: bounds.hasBoundedHeight ? bounds.maxHeight : 530,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 12,
+          children: [
+            if (_pending) const LinearProgressIndicator(),
+            if (_error) Text(words('The verified PDF could not be rendered.')),
+            if (_image case final image?)
+              Expanded(
+                child: InteractiveViewer(
+                  maxScale: 5,
+                  child: Image(
+                    image: image,
+                    fit: BoxFit.contain,
+                    semanticLabel: words('Verified PDF page'),
+                  ),
+                ),
               ),
-            ),
-          ),
-        if (_pages > 0)
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              IconButton(
-                tooltip: words('Previous'),
-                onPressed: _pending || _index == 0
-                    ? null
-                    : () => _show(_index - 1),
-                icon: const Icon(Icons.chevron_left),
+            if (_pages > 0)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  IconButton(
+                    tooltip: words('Previous'),
+                    onPressed: _pending || _index == 0
+                        ? null
+                        : () => _show(_index - 1),
+                    icon: const Icon(Icons.chevron_left),
+                  ),
+                  Text('${_index + 1} / $_pages'),
+                  IconButton(
+                    tooltip: words('Next'),
+                    onPressed: _pending || _index + 1 >= _pages
+                        ? null
+                        : () => _show(_index + 1),
+                    icon: const Icon(Icons.chevron_right),
+                  ),
+                ],
               ),
-              Text('${_index + 1} / $_pages'),
-              IconButton(
-                tooltip: words('Next'),
-                onPressed: _pending || _index + 1 >= _pages
-                    ? null
-                    : () => _show(_index + 1),
-                icon: const Icon(Icons.chevron_right),
-              ),
-            ],
-          ),
-      ],
+          ],
+        ),
+      ),
     );
   }
 }

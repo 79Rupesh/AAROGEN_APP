@@ -221,7 +221,7 @@ async def transition(lab:UUID,policy:UUID,stage:Literal["PENDING_APPROVAL","APPR
     return {"id":policy,"stage":stage}
 
 
-async def evaluate(db,lab,site,result,user,report=None):
+async def evaluate(db,lab,site,result,user,report=None,*,trace=None):
     source=await one(db,"""SELECT s.serial,r.parameter_code,b.revoked_at FROM booking_sandbox.result_source s
         JOIN test_results r ON (r.tenant_id,r.id)=(s.lab,s.result)
         JOIN booking_sandbox.analyzer_binding b ON (b.lab,b.site,b.serial)=(s.lab,s.site,s.serial)
@@ -271,5 +271,7 @@ async def evaluate(db,lab,site,result,user,report=None):
         VALUES(:lab,:site,:r,:p,:report,:actor,:outcome,CAST(:evidence AS jsonb))""",
         lab=lab,site=site,r=result,p=policy["id"] if policy else None,report=report,actor=user.id,
         outcome=reason or "ACCEPTED",evidence=json.dumps(evidence))
+    if trace is not None and not reason:
+        trace.append({"result":str(result),"policy":str(policy["id"]),"runs":evidence})
     return reason
 

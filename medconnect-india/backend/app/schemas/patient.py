@@ -99,6 +99,10 @@ class EncryptedReportResponse(BaseModel):
     reported_at: datetime
     report_version: int | None = None
     signer_key_status: str | None = None
+    issuance: dict | None = None
+    tenant_id: uuid.UUID | None = None
+    order_id: uuid.UUID | None = None
+    lifecycle: str | None = None
 
 
 class DemoReportGenerateRequest(BaseModel):

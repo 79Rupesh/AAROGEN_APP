@@ -8,6 +8,7 @@ import { RegisterPage } from "@/pages/RegisterPage";
 import { PatientPortal } from "@/pages/patient/PatientPortal";
 import { DoctorPortal } from "@/pages/doctor/DoctorPortal";
 import { LabPortal } from "@/pages/lab/LabPortal";
+import { AdminPortal } from "@/pages/admin/AdminPortal";
 
 export function AppRoutes() {
   return (
@@ -37,6 +38,14 @@ export function AppRoutes() {
         element={
           <ProtectedRoute portal="lab">
             <LabPortal />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin/*"
+        element={
+          <ProtectedRoute portal="admin">
+            <AdminPortal />
           </ProtectedRoute>
         }
       />

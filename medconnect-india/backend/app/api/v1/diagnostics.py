@@ -687,7 +687,7 @@ async def verified_pdf(laboratory_id: uuid.UUID, order_id: uuid.UUID,
     return response
 
 
-async def render_verified_pdf(laboratory_id, order_id, user, db, *, branch_name=None, version=None):
+async def render_verified_pdf(laboratory_id, order_id, user, db, *, branch_name=None, version=None, amendment=None):
     from io import BytesIO
     from xml.sax.saxutils import escape
     from reportlab.lib.styles import getSampleStyleSheet
@@ -706,10 +706,30 @@ async def render_verified_pdf(laboratory_id, order_id, user, db, *, branch_name=
     lab=await db.get(Laboratory,laboratory_id)
     styles=getSampleStyleSheet()
     def para(value,style="Normal"):
-        return Paragraph(escape(str(value or "")),styles[style])
+        display = str(value or "")
+        if amendment:
+            # ReportLab's standard fonts cannot faithfully represent every script.
+            # Refuse lossy substitutions before the workstation can sign.
+            try:
+                display.encode("cp1252", errors="strict")
+            except UnicodeEncodeError:
+                raise HTTPException(422,"Unsupported PDF characters. A reviewed font is required.") from None
+            if len(display)>2048 or any(ord(c)<32 or ord(c)==127 for c in display):
+                raise HTTPException(422,"Unsafe PDF text")
+        return Paragraph(escape(display),styles[style])
     order,record,name,health_id=row
     story=[para(lab.name,"Title"),para("Diagnostic laboratory report","Heading1"),para(order.order_number),
            para(f"{name or ''} · MRN {record.lab_mrn}"),para("Prepared for release by "+user.full_name),Spacer(1,16)]
+    if amendment:
+        story.extend([
+            para("AAROGEN | Corrected report - TEST ONLY", "Heading2"),
+            para(f"Family {order.id} / version {version} / report {amendment['id']}"),
+            para(f"Replaces {amendment['source']} / original {amendment['original']}"),
+            para(f"Issue time (UTC) {amendment['issued']}"),
+            para(f"Verification reference {amendment['challenge']} / signing key {amendment['key']}"),
+            para("Use this version in place of the superseded report."),
+            para(amendment['notice']),
+        ])
     table=[[para(label,"Heading4") for label in ("Test","Result","Unit","Flag")]]
     if branch_name is not None:
         samples = (await db.scalars(select(Sample).where(
@@ -732,7 +752,10 @@ async def render_verified_pdf(laboratory_id, order_id, user, db, *, branch_name=
                 raise HTTPException(409,"Verified result provenance required")
             story.append(para(f"{result.parameter_code} verified by {verifier.full_name} at {result.verified_at.isoformat()}"))
     for result in results:
-        table.append([para(result.parameter_name),para(result.clinical_value),para(result.unit),para(result.flag.value)])
+        change = amendment and amendment["changes"].get(str(result.id))
+        value = change["value"] if change else result.clinical_value
+        flag = change["flag"] if change else result.flag.value
+        table.append([para(result.parameter_name),para(value),para(result.unit),para(flag)])
     story.append(Table(table,colWidths=[165,105,65,100],repeatRows=1))
     for result in results:
         interval=result.applied_range or {}
@@ -764,7 +787,7 @@ async def sign_diagnostic_report(
     return report
 
 
-async def persist_signed_report(laboratory_id, data, current_user, session):
+async def persist_signed_report(laboratory_id, data, current_user, session, *, issuance=None, provenance=None):
     order = await session.get(TestOrder, data.order_id, with_for_update=True)
     if not order:
         raise HTTPException(status_code=404, detail="Order unavailable in this laboratory")
@@ -803,16 +826,24 @@ async def persist_signed_report(laboratory_id, data, current_user, session):
     signed_payload = f"aarogen-report:v1:{laboratory_id}:{order.id}:{recipient}:{data.report_pdf_hash}"
     if previous:
         signed_payload += f":amends:{previous.id}:{hashlib.sha256(reason.encode()).hexdigest()}"
+    if issuance:
+        if (not session.info.get("clinical005") or not previous or str(previous.id) != issuance["source"]
+                or previous.version+1 != issuance["number"] or str(key.id) != issuance["key"]):
+            raise HTTPException(409, "Signing context changed")
+        from app.booking.versioning import signing_message
+        signed_payload = signing_message(laboratory_id, order.id, recipient, data.report_pdf_hash, issuance)
     if not verify_report_ed25519(signed_payload.encode(), data.signature_ed25519, bytes.fromhex(key.public_key_hex)):
         raise HTTPException(status_code=400, detail="Signature does not match your enrolled key.")
-    report_id = uuid.uuid4()
+    report_id = uuid.UUID(issuance["id"]) if issuance else uuid.uuid4()
     report = DiagnosticReport(
         id=report_id, tenant_id=laboratory_id, order_id=order.id, version=previous.version + 1 if previous else 1,
         amendment_reason=reason or None, status=ReportStatus.AMENDED if previous else ReportStatus.FINAL,
         content_sha256=data.report_pdf_hash, signature_ed25519=data.signature_ed25519,
         signer_user_id=current_user.id, signed_at=datetime.now(timezone.utc), s3_storage_key=f"db:{report_id}",
         encrypted_payload={"ciphertext": data.ciphertext, "nonce": data.nonce,
-                           "signer_public_key_hex": key.public_key_hex, "signed_payload": signed_payload},
+                           "signer_public_key_hex": key.public_key_hex, "signed_payload": signed_payload,
+                           **({"issuance": issuance} if issuance else {}),
+                           **({"provenance": provenance} if provenance else {})},
     )
     session.add(report)
     await session.flush()

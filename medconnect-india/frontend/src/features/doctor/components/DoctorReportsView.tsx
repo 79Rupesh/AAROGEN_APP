@@ -1,4 +1,5 @@
 "use client";
+import {checkBundle,reportVersion} from "@/lib/reportVersion";
 
 import React, { useEffect, useMemo, useState } from "react";
 import { useDoctorPortalData } from "../hooks/useDoctorPortalData";
@@ -49,6 +50,7 @@ export function DoctorReportsView() {
     try {
       if (inspected?.pdf_blob_url) URL.revokeObjectURL(inspected.pdf_blob_url);
       const data = await doctorService.getEncryptedReport(reportId);
+      checkBundle(reportId, data);
 
       const sigValid =
         data.signature_ed25519 && data.signer_public_key_hex && data.metadata_payload
@@ -180,7 +182,7 @@ export function DoctorReportsView() {
                   <FileText className="w-4 h-4 text-[#087E8B]" />
                   <span className="text-sm font-bold text-[#123D50]">{rep.patient_name}</span>
                   <code className="px-2 py-0.5 rounded bg-[#F3F8FA] text-[11px] font-mono border border-slate-200">
-                    {rep.report_number}
+                    {rep.report_number} · {reportVersion(rep).text}
                   </code>
                 </div>
                 <div className="text-xs text-[#647782]">
@@ -190,7 +192,7 @@ export function DoctorReportsView() {
               </div>
               <button
                 type="button"
-                disabled={inspectingId === rep.report_id}
+                disabled={reportVersion(rep).blocked || inspectingId === rep.report_id}
                 onClick={() => handleInspect(rep.report_id)}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#087E8B] hover:bg-[#0B5F70] disabled:opacity-50 text-white text-xs font-semibold"
               >

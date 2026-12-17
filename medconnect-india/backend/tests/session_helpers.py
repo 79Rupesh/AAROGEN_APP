@@ -37,3 +37,24 @@ async def enroll_doctor_key(client, headers: dict, user_id: str, priv: bytes, pu
     return enr_res
 
 
+
+
+async def activate_test_factor(client, headers, password, prefix="/api/v1", *, test_clock=None):
+    """TEST ONLY. Use the real enrollment and activation endpoints."""
+    from app.core.mfa import _totp_at_step
+    from app.core.config import settings
+    assert settings.ENVIRONMENT == "testing"
+    base = prefix + "/auth/mfa/"
+    enrolled = await client.post(base + "enroll", json={"password": password}, headers=headers)
+    assert enrolled.status_code == 201
+    data = enrolled.json()
+    code = _totp_at_step(data["secret"], int(datetime.now(timezone.utc).timestamp() // 30))
+    activated = await client.post(base + "activate", json={"code": code}, headers=headers)
+    assert activated.status_code == 200
+    if test_clock is not None:
+        # TEST ONLY. Model the authenticator at enrollment without reading a
+        # stored secret or sending one to the desktop or test driver.
+        def current_code():
+            return _totp_at_step(data["secret"], int(datetime.now(timezone.utc).timestamp() // 30))
+        test_clock.append(current_code)
+    return data["recovery_codes"]

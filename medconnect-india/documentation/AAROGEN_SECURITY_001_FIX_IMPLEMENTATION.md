@@ -1,0 +1,7 @@
+# AAROGEN SECURITY-001-FIX — Implementation Summary
+
+- **Transparent Argon2id Rehash (`backend/app/services/auth_service.py`):** Upgrades legacy/weaker Argon2id hashes to `time_cost=2, memory_cost=65536, parallelism=4` upon successful password verification.
+- **Privileged TOTP MFA (`backend/app/core/mfa.py`, `backend/app/api/v1/auth.py`, `backend/alembic/versions/0025_security_001_mfa.py`):** Encrypted TOTP secrets (AES-256-GCM), `last_used_step` replay prevention, `5`-attempt lockout, HMAC-SHA256 single-use recovery codes, session revocation on MFA disable, and immutable `AuditEvent` logging (`MFA_ENROLLED`, `MFA_ENABLED`, `MFA_VERIFIED`, `MFA_RECOVERY_USED`, `MFA_DISABLED`).
+- **Distributed Redis Rate Limiter (`backend/app/core/rate_limit.py`):** Atomic RESP2 `MULTI/INCR/EXPIRE/TTL/EXEC` counters when `REDIS_URL` is configured, with configurable fail-closed or PostgreSQL `ip_rate_limits` fallback.
+- **Real Android TLS SPKI Pinning & Native Integrity (`apps/android/lib/app/pinned_http_client.dart`, `MainActivity.kt`):** Extracts X.509 `SubjectPublicKeyInfo` DER bytes and enforces primary/backup SHA-256 SPKI pins without trust-all fallback; exposes native `aarogen/integrity` signals (`isDebuggable`, `hasTestKeys`, `suBinaryPresent`, `signingCertSha256`).
+- **CI Security Gates (`.github/workflows/security.yml`):** Automated `bandit`, `pip-audit`, `npm audit --omit=dev`, `gitleaks`, and `export_clean_source.py` checks.

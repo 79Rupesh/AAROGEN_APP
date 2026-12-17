@@ -152,6 +152,9 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     }
   }
 
+  if (response.status === 403 && response.headers.get("X-Aarogen-Step-Up") === "required") {
+    window.dispatchEvent(new Event("aarogen-step-up"));
+  }
   if (!response.ok) {
     let payload: unknown = null;
     try {

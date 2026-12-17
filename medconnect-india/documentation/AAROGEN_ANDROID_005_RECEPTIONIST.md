@@ -1,0 +1,7 @@
+# ANDROID-005 | Reception and identity
+
+Select an assigned, active branch. The booking desk loads a page of 50 eligible bookings with reference filtering and a workflow detail. A confirmed branch booking can be checked in with the permanent Health ID. Existing orders, barcodes and invoice IDs come from the workflow. The server owns the transition. A home booking can be assigned to an authorized collector. The no-show action remains subject to server time and state checks.
+
+The scanner in apps/android/lib/features/lab/health_card_scanner.dart checks one payload, a recognized issuer and type, the schema version and the permanent or supported legacy identifier. The new POST resolve-card endpoint requires PAY and current factor assurance. It reuses the patient resolver and caps attempts per user at 20 per minute with fail-closed rate checks. The client checks active status, consent requirement and identity consistency. Manual check-in requires 14 digits. An identifier alone cannot authorize clinical reads. A static identity card can be presented again and is never a one-time authenticator.
+
+Patient self-registration remains the identity creation route. There is no unrestricted desk search, identity merge, independent walk-in registration, free-standing order creation or doctor-order attachment through this branch interface. Scan decoding tests use synthetic payloads. Physical optics, permission prompts and print interoperability require an authorized device.

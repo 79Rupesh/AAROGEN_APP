@@ -47,12 +47,13 @@ def main():
     mode.add_argument("--android001", action="store_true", help="Exercise the Flutter client against the isolated FastAPI contract")
     mode.add_argument("--android002", action="store_true", help="Exercise native verification and recovery on disposable FastAPI")
     mode.add_argument("--android003-fix", action="store_true", help="Exercise Android patient closure against isolated main FastAPI and PHR")
+    mode.add_argument("--backend-integration", action="store_true", help="Run BACKEND-INTEGRATION-001 migration, RLS, readiness, backup/restore and security verification")
     args = parser.parse_args()
     pg_bin = os.environ.get("PG_BINDIR")
     pg_ctl = shutil.which("pg_ctl", path=pg_bin)
     initdb = shutil.which("initdb", path=pg_bin)
     npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
-    needs_node = not (args.branch_review or args.vault002 or args.lab002 or args.android001 or args.android002 or args.android003_fix)
+    needs_node = not (args.branch_review or args.vault002 or args.lab002 or args.android001 or args.android002 or args.android003_fix or args.backend_integration)
     if not pg_ctl or not initdb or (needs_node and not npm):
         raise SystemExit("Install PostgreSQL server utilities and npm, or set PG_BINDIR.")
     # Build before starting PostgreSQL. No database URL is required for generation.
@@ -64,8 +65,10 @@ def main():
         pwfile = folder / "init-password"
         passwords = {r: secrets.token_hex(32) for r in
                      ("fixture_admin", "medconnect_migrator", "medconnect_app_user", "aarogen_auth_reader")}
-        if args.lab002:
+        if args.backend_integration or args.lab002:
             passwords["aarogen_booking_publisher"] = secrets.token_hex(32)
+            if args.backend_integration or os.environ.get("AAROGEN_ANDROID006_ONLY") == "1" or os.environ.get("BIFIX_HTTPS") == "1":
+                passwords["aarogen_notification_worker"] = secrets.token_hex(32)
         pwfile.write_text(passwords["fixture_admin"], encoding="ascii")
         try:
             subprocess.run([initdb, "-D", data, "-U", "fixture_admin", "-A", "scram-sha-256",
@@ -78,24 +81,38 @@ def main():
         try:
             run_tests(db_port, passwords, folder, browser=args.browser, branch_review=args.branch_review,
                       auth004=args.auth004, vault002=args.vault002, lab002=args.lab002,
-                      android001=args.android001, android002=args.android002, android003_fix=args.android003_fix)
+                      android001=args.android001, android002=args.android002, android003_fix=args.android003_fix,
+                      backend_integration=args.backend_integration)
         finally:
             subprocess.run([pg_ctl, "-D", data, "-m", "fast", "-w", "stop"], check=True)
 
 
 def run_tests(db_port, passwords, folder, *, browser, branch_review=False, auth004=False, vault002=False,
-              lab002=False, android001=False, android002=False, android003_fix=False):
-    database = "aarogen_auth004_test" if auth004 or vault002 or lab002 or android003_fix else "aarogen_auth_test"
+              lab002=False, android001=False, android002=False, android003_fix=False, backend_integration=False):
+    database = "aarogen_auth004_test" if auth004 or vault002 or lab002 or android003_fix or backend_integration else "aarogen_auth_test"
     conn = dict(host="127.0.0.1", port=db_port, user="fixture_admin", password=passwords["fixture_admin"])
     with psycopg.connect(**conn, dbname="postgres", autocommit=True) as db:
         for name, password in passwords.items():
-            if name != "fixture_admin":
+            if name != "fixture_admin" and not backend_integration:
                 db.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD {}")
                            .format(sql.Identifier(name), sql.Literal(password)))
-        db.execute(sql.SQL("CREATE DATABASE {} OWNER medconnect_migrator").format(sql.Identifier(database)))
+        db.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(sql.Identifier(database),
+            sql.Identifier("fixture_admin" if backend_integration else "medconnect_migrator")))
         # Exercise correct timestamptz decoding even when the server default uses a half-hour offset.
         db.execute(sql.SQL("ALTER DATABASE {} SET TimeZone TO 'Asia/Kolkata'").format(sql.Identifier(database)))
-    with psycopg.connect(**conn, dbname=database, autocommit=True) as db:
+    if backend_integration:
+        pg = BACKEND.parent / "infrastructure/docker/postgres"
+        env_psql = os.environ | dict(PGPASSWORD=passwords["fixture_admin"],POSTGRES_DB=database,
+            POSTGRES_APP_PASSWORD=passwords["medconnect_app_user"],
+            POSTGRES_MIGRATOR_PASSWORD=passwords["medconnect_migrator"],
+            POSTGRES_READER_PASSWORD=passwords["aarogen_auth_reader"],
+            POSTGRES_WORKER_PASSWORD=passwords["aarogen_notification_worker"])
+        init = (pg / "init-db.sh").read_text().split("<<'SQL'\n",1)[1].split("\nSQL",1)[0]
+        subprocess.run([shutil.which("psql",path=os.environ.get("PG_BINDIR")),"-X","-v","ON_ERROR_STOP=1",
+            "-h","127.0.0.1","-p",str(db_port),"-U","fixture_admin","-d",database],env=env_psql,check=True,
+            input=init+"\n"+(pg/"integration-roles.sql").read_text(),text=True)
+    else:
+      with psycopg.connect(**conn, dbname=database, autocommit=True) as db:
         db.execute('CREATE EXTENSION "uuid-ossp"')
         db.execute("CREATE EXTENSION pgcrypto")
         db.execute("ALTER DEFAULT PRIVILEGES FOR ROLE medconnect_migrator IN SCHEMA public "
@@ -113,8 +130,29 @@ def run_tests(db_port, passwords, folder, *, browser, branch_review=False, auth0
                             DATABASE_URL=writer.replace("postgresql:", "postgresql+psycopg:"),
                             MIGRATION_DATABASE_URL=url("medconnect_migrator").replace("postgresql:", "postgresql+psycopg:"),
                             RLS_TEST_DATABASE_URL=writer.replace("postgresql:", "postgresql+psycopg:"))
-    migration = ["tests/auth004_migrate.py"] if auth004 or vault002 or android003_fix else ["-m", "alembic", "upgrade", "head"]
-    subprocess.run([sys.executable, *migration], cwd=BACKEND, env=env, check=True)
+    migration = ["tests/auth004_migrate.py"] if auth004 or vault002 else ["-m", "alembic", "upgrade", "head"]
+    def provision():
+        job = {k:v for k,v in env.items() if k in ("PATH","Path","TEMP","TMP","USERPROFILE","APPDATA",
+            "LOCALAPPDATA","SystemRoot","SYSTEMROOT","ENVIRONMENT","MIGRATION_DATABASE_URL","PG_BINDIR")}
+        job.update(INTEGRATION_JOB="TEST_ONLY",INTEGRATION_READER_GRANTS=str(NEST/"prisma/auth-reader-grants.sql"))
+        subprocess.run([sys.executable,"-m","app.integration_migrate"],cwd=BACKEND,env=job,check=True)
+        env.update(INTEGRATION_READER=reader, MOBILE_TEST_WORKER_URL=url("aarogen_notification_worker"),
+                   G2_TEST_SOURCE_KEY=secrets.token_hex(32), G2_TEST_ACK_KEY=secrets.token_hex(32))
+    if backend_integration:
+        provision()
+        env["PYTHONPATH"]=str(BACKEND.parent/"lab-gateway")+os.pathsep+env.get("PYTHONPATH","")
+    else:
+        subprocess.run([sys.executable, *migration], cwd=BACKEND, env=env, check=True)
+    if backend_integration:
+        env["AUTH004_ADMIN_URL"] = url("fixture_admin").replace("postgresql:", "postgresql+psycopg:")
+        env["AUTH004_WRITER"] = env["DATABASE_URL"]
+        subprocess.run(
+            [sys.executable, "-m", "pytest", "tests/test_backend_integration_001.py",
+             "tests/test_health.py", "tests/test_multitenant_rls.py",
+             "tests/test_security_001_hardening.py", "tests/test_security_001_fix.py",
+             "tests/integration_fix.py", "tests/integration_redis.py", "tests/test_provider_readiness.py", "tests/test_provider_001.py", "tests/test_finance_001.py", "tests/test_admin_001.py", "tests/test_core_closure_001.py", "tests/test_core_closure_001_fix.py", "-rs", "-q", "-s", "--tb=short", "--basetemp", str(folder/"pytest"),
+             "-p","no:cacheprovider"], cwd=BACKEND, env=env, check=True)
+        return
     if android003_fix:
         emulator = os.environ.get("AAROGEN_ANDROID003_FIX_EMULATOR", "")
         if not emulator.startswith("emulator-") or not emulator[9:].isdigit():
@@ -135,6 +173,33 @@ def run_tests(db_port, passwords, folder, *, browser, branch_review=False, auth0
         return
     if lab002:
         env["LAB002_FIXTURE_URL"] = url("fixture_admin")
+        env["PYTHONPATH"] = str(BACKEND.parent / "lab-gateway") + os.pathsep + env.get("PYTHONPATH", "")
+        env["G2_TEST_SOURCE_KEY"] = secrets.token_hex(32)
+        env["G2_TEST_ACK_KEY"] = secrets.token_hex(32)
+        if env.get("AAROGEN_SECURITY001_ONLY") == "1":
+            env.update(AUTH004_ADMIN_URL=url("fixture_admin").replace("postgresql:", "postgresql+psycopg:"),
+                       AUTH004_WRITER=env["DATABASE_URL"])
+            subprocess.run([sys.executable,"-m","pytest","tests/test_security_001_fix.py",
+                            "tests/test_security_001_hardening.py","-q","--tb=short","--basetemp",
+                            str(folder/"pytest"),"-p","no:cacheprovider"],cwd=BACKEND,env=env,check=True)
+            return
+        if env.get("AAROGEN_GATEWAY002_ONLY") == "1":
+            for direction, target in [("downgrade","0028_android_006"), ("upgrade","head")]:
+                subprocess.run([sys.executable,"-m","alembic",direction,target],cwd=BACKEND,env=env,check=True)
+            subprocess.run([sys.executable,"-m","pytest","tests/gateway002_acceptance.py","-q","--tb=short",
+                            "--basetemp",str(folder/"pytest"),"-p","no:cacheprovider"],cwd=BACKEND,env=env,check=True)
+            return
+        if env.get("AAROGEN_CLINICAL005_ONLY") == "1":
+            subprocess.run([sys.executable, "-m", "pytest", "tests/clinical005_acceptance.py",
+                            "-q", "--tb=short", "--basetemp", str(folder / "pytest"),
+                            "-p", "no:cacheprovider"], cwd=BACKEND, env=env, check=True)
+            return
+        if env.get("AAROGEN_CLINICAL004_ONLY") == "1":
+            env["APP_DATABASE_URL"] = env["DATABASE_URL"]
+            subprocess.run([sys.executable, "-m", "pytest", "tests/test_clinical_004.py",
+                            "-q", "--tb=short", "--basetemp", str(folder / "pytest"),
+                            "-p", "no:cacheprovider"], cwd=BACKEND, env=env, check=True)
+            return
         for direction, target in [("downgrade", "0020_branch_sandbox_schema"), ("upgrade", "0023_booking_publication")]:
             subprocess.run([sys.executable, "-m", "alembic", direction, target], cwd=BACKEND, env=env, check=True)
         with psycopg.connect(**conn, dbname=database) as db:
@@ -174,7 +239,23 @@ def run_tests(db_port, passwords, folder, *, browser, branch_review=False, auth0
                   USING(lab::text=current_setting('app.current_tenant_id',true))
                   WITH CHECK(lab::text=current_setting('app.current_tenant_id',true));
             """)
+        if env.get("BIFIX_HTTPS")=="1":
+            provision()
         env["LAB002_PUBLISHER_URL"] = url("aarogen_booking_publisher")
+        if env.get("AAROGEN_ANDROID006_ONLY")=="1":
+            with psycopg.connect(**conn, dbname=database) as db:
+                db.execute("""GRANT USAGE ON SCHEMA mobile_notice TO aarogen_notification_worker;
+                    GRANT EXECUTE ON FUNCTION mobile_notice.take(),mobile_notice.finish(uuid,text,text),
+                    mobile_notice.confirm_receipt(text) TO aarogen_notification_worker""")
+            env["MOBILE_TEST_WORKER_URL"]=url("aarogen_notification_worker")
+            subprocess.run([sys.executable,"-m","pytest","tests/android006_acceptance.py","-q","--tb=short",
+                            "--basetemp",str(folder/"pytest"),"-p","no:cacheprovider"],cwd=BACKEND,env=env,check=True)
+            return
+        if env.get("AAROGEN_DESKTOP001_ONLY") == "1":
+            subprocess.run([sys.executable, "-m", "pytest", "tests/desktop001_acceptance.py",
+                            "-q", "-s", "--tb=short", "--basetemp", str(folder / "pytest"),
+                            "-p", "no:cacheprovider"], cwd=BACKEND, env=env, check=True, timeout=540)
+            return
         subprocess.run([sys.executable, "-m", "pytest", "tests/lab002_acceptance.py", "-q", "--tb=short",
                         "--basetemp", str(folder / "pytest"), "-p", "no:cacheprovider"], cwd=BACKEND, env=env, check=True)
         return
@@ -188,6 +269,8 @@ def run_tests(db_port, passwords, folder, *, browser, branch_review=False, auth0
                     LEFT JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
                     WHERE n.nspname='public' ORDER BY c.relname, a.attnum
                 """).fetchall()
+        env["AUTH004_ADMIN_URL"] = url("fixture_admin").replace("postgresql:", "postgresql+psycopg:")
+        subprocess.run([sys.executable, "tests/auth004_setup.py", "--mfa-only"], cwd=BACKEND, env=env, check=True)
         before = catalog()
         env["VAULT_TEST_ADMIN_URL"] = url("fixture_admin").replace("postgresql:", "postgresql+psycopg:")
         with psycopg.connect(**conn, dbname=database) as db:

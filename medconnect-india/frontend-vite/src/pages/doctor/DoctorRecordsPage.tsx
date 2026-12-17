@@ -1,3 +1,5 @@
+import { recalled } from "@/lib/reportLifecycle";
+import { VersionNotice } from "@/components/VersionNotice";
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Lock } from "lucide-react";
@@ -147,7 +149,8 @@ export function DoctorRecordsPage() {
                         {rep.laboratory_name} · Signed {new Date(rep.signed_at).toLocaleString()}
                       </p>
                     </div>
-                    <Button size="sm" variant="outline" onClick={() => setActiveReport(rep)}>
+                    <VersionNotice item={rep}/>
+                    <Button disabled={recalled(rep)} size="sm" variant="outline" onClick={() => setActiveReport(rep)}>
                       <Lock className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Decrypt &amp; View</span>
                     </Button>

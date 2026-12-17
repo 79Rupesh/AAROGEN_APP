@@ -1,0 +1,7 @@
+# DESKTOP-001 | Repository audit
+
+13 December 2026. The project root is C:\Users\hp\OneDrive\Desktop\Abhi\medconnect-india. No preexisting Cargo.toml, tauri.conf.json, Windows executable project or desktop version was found across the workspace. Created apps/desktop at 0.1.0. Pre-existing dirty worktree retained.
+
+frontend-vite/src/pages/lab/LabPortal.tsx composes AppointmentDesk, QualityPolicies, AssignedClinicalWork, owner and staff pages with PortalShell. frontend-vite/src/lib/api/client.ts and frontend/src/lib/api.ts use browser credentials and CSRF. frontend/src/lib/keystore.ts and crypto.ts belong to the web trust model. Reused the approved logo from apps/android/assets/branding/aarogen-logo.png, design colors, React, lucide-react, staff contracts and existing test infrastructure. Avoid coupling the local WebView to browser sessions, remote pages or browser signing key storage. Future extraction should start with presentation-only table and localization components after comparing field allowlists. Leave IPC and authorization native.
+
+apps/android/lib/features/lab/lab_workspace.dart and features/mobile/mobile_repository.dart supplied the page flow and notification destinations. backend/app/booking/app.py and staff.py remain authoritative through the isolated backend. No application backend, RLS, schema, signing policy, consent or Android runtime change. Test support in backend-nest/test/run_parity.py, backend/tests/desktop001_acceptance.py and frontend/e2e/desktop001*.mjs.

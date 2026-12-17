@@ -1,0 +1,11 @@
+{
+  "identifier": "workspace",
+  "description": "Local laboratory workspace only",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-dispatch",
+    "allow-lock"
+  ]
+}

@@ -1,0 +1,161 @@
+# TEST ONLY. Use a unique Compose project per run. Every secret is a fresh random hex string.
+x-fastapi: &fastapi
+  build:
+    context: ../../backend
+    dockerfile: Dockerfile.integration
+  network_mode: service:postgres
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  read_only: true
+  tmpfs: [/tmp]
+  init: true
+  volumes:
+    - ../../lab-gateway/aarogen_gateway:/app/aarogen_gateway:ro
+
+services:
+  postgres:
+    image: postgres:18.4-bookworm
+    # PostgreSQL is reachable only inside this shared network namespace.
+    command: [postgres, -c, listen_addresses=127.0.0.1]
+    environment:
+      POSTGRES_DB: aarogen_auth004_test
+      POSTGRES_USER: fixture_admin
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?fresh TEST ONLY admin}
+      POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?fresh migrator}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?fresh writer}
+      POSTGRES_READER_PASSWORD: ${POSTGRES_READER_PASSWORD:?fresh reader}
+      POSTGRES_WORKER_PASSWORD: ${POSTGRES_WORKER_PASSWORD:?fresh worker}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    volumes:
+      - pg18_bifix:/var/lib/postgresql
+      - ./postgres/init-db.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+      - ./postgres/integration-roles.sql:/docker-entrypoint-initdb.d/02-roles.sql:ro
+    networks:
+      data:
+      service:
+        aliases: [backend, backend-nest]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U fixture_admin -d aarogen_auth004_test"]
+      interval: 5s
+      retries: 15
+
+  redis:
+    image: redis:7.4-alpine
+    user: redis
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [data]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?fresh redis}
+    command: [sh, -ec, 'umask 077; printf "requirepass %s\nappendonly yes\n" "$$REDISCLI_AUTH" >/tmp/private.conf; exec redis-server /tmp/private.conf']
+    tmpfs: [/tmp]
+    volumes: [cache_bifix:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+      interval: 5s
+      retries: 15
+
+  migrate:
+    <<: *fastapi
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      ENVIRONMENT: testing
+      INTEGRATION_JOB: TEST_ONLY
+      MIGRATION_DATABASE_URL: postgresql+psycopg://medconnect_migrator:${POSTGRES_MIGRATOR_PASSWORD:?required}@127.0.0.1:5432/aarogen_auth004_test
+      INTEGRATION_READER_GRANTS: /app/auth-reader-grants.sql
+    volumes:
+      - ../../backend-nest/prisma/auth-reader-grants.sql:/app/auth-reader-grants.sql:ro
+    command: [python, -m, app.integration_migrate]
+    restart: "no"
+
+  backend:
+    <<: *fastapi
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    environment:
+      ENVIRONMENT: testing
+      AAROGEN_INTEGRATION: TEST_ONLY
+      DEBUG: "false"
+      DATABASE_URL: postgresql+psycopg://medconnect_app_user:${POSTGRES_APP_PASSWORD:?required}@127.0.0.1:5432/aarogen_auth004_test
+      REDIS_URL: redis://:${REDIS_PASSWORD:?required}@redis:6379/0
+      SECRET_KEY: ${SECRET_KEY:?fresh test key}
+      OTP_PEPPER: ${OTP_PEPPER:?fresh test pepper}
+      G2_TEST_SOURCE_KEY: ${G2_TEST_SOURCE_KEY:?independent test key}
+      G2_TEST_ACK_KEY: ${G2_TEST_ACK_KEY:?independent acknowledgment key}
+      SMS_PROVIDER: mock
+      ALLOWED_HOSTS: '["localhost","127.0.0.1"]'
+      CORS_ORIGINS: '["https://127.0.0.1:18443","https://127.0.0.1:18444"]'
+      TRUSTED_PROXIES: '[]'
+    command: [python, -m, uvicorn, app.integration:create_app, --factory, --host, "0.0.0.0", --port, "8000", --no-access-log, --no-proxy-headers]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/ready', timeout=4)"]
+      interval: 5s
+      retries: 12
+
+  worker:
+    <<: *fastapi
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    environment:
+      ENVIRONMENT: testing
+      INTEGRATION_JOB: TEST_ONLY
+      NOTICE_DELIVERY_MODE: synthetic
+      MOBILE_TEST_WORKER_URL: postgresql://aarogen_notification_worker:${POSTGRES_WORKER_PASSWORD:?required}@127.0.0.1:5432/aarogen_auth004_test
+    command: [python, -m, app.integration_worker]
+    restart: on-failure:3
+
+  backend-nest:
+    build: ../../backend-nest
+    network_mode: service:postgres
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    environment:
+      ENVIRONMENT: testing
+      AAROGEN_INTEGRATION: TEST_ONLY
+      NEST_DATABASE_URL: postgresql://aarogen_auth_reader:${POSTGRES_READER_PASSWORD:?required}@127.0.0.1:5432/aarogen_auth004_test
+      NEST_PORT: "4000"
+      NEST_HOST: "0.0.0.0"
+
+  frontend:
+    build: ../../frontend
+    networks: [portals]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  vite:
+    build: ../../frontend-vite
+    networks: [portals]
+    security_opt: [no-new-privileges:true]
+
+  nginx:
+    image: nginx:1.30-alpine
+    ports:
+      - "127.0.0.1:18443:18443"
+      - "127.0.0.1:18444:18444"
+    networks: [service, portals, edge]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      frontend: {condition: service_healthy}
+      vite: {condition: service_healthy}
+      backend: {condition: service_healthy}
+      backend-nest: {condition: service_healthy}
+    volumes:
+      - ./nginx/nginx.staging.conf:/etc/nginx/nginx.conf:ro
+      - ${TEST_ONLY_CERT_DIR:?isolated ephemeral certificate folder}:/etc/nginx/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:18080/nginx-health | grep -q healthy"]
+      interval: 10s
+      retries: 6
+
+networks:
+  data: {internal: true}
+  service: {internal: true}
+  portals: {internal: true}
+  edge: {driver: bridge}
+volumes:
+  pg18_bifix:
+  cache_bifix:

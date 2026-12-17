@@ -2,12 +2,15 @@
 
 import hashlib
 import json
+import logging
 import re
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from botocore.exceptions import ClientError
+
+logger = logging.getLogger(__name__)
 
 
 class ObjectStore(Protocol):
@@ -162,7 +165,8 @@ class PrivateS3Store:
                 try:
                     self.client.abort_multipart_upload(**ref)
                 except Exception:
-                    pass  # Bucket lifecycle also handles abandoned/indeterminate uploads.
+                    # Bucket lifecycle also handles abandoned/indeterminate uploads.
+                    logger.warning("Failed to abort multipart upload during cleanup")
                 raise
         except ClientError as exc:
             if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 412:

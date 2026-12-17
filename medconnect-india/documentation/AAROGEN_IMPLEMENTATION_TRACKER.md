@@ -82,3 +82,25 @@ Implemented `BRANCH-003` Laboratory Branch Management sandbox backend (`VERIFIED
 ## AUTH004-REGRESSION-001 milestone update · 9 December 2026
 
 Resolved `auth004_clinical_diagnostic.py::test_critical_alert_acknowledgement_preserves_structured_reference` (`VERIFIED`). Root cause: `backend/app/core/logging.py` phone regex lacked a leading boundary (`(?<![A-Za-z0-9])`), corrupting `ab6789123456` inside UUIDs to `ab[REDACTED_PHONE]` when `record_audit_event()` (`backend/app/services/audit.py`) sanitized `AuditEvent.details["alert"]`. Fixed `logging.py` regex, preserved canonical UUIDs in `audit.py`, and added `test_critical_alert_security.py`. Verified post-fix with `run_parity.py --auth004` (`162 passed, 31 skipped` Python, `1/1` `auth004_clinical_diagnostic.py`, `32/32` NestJS parity), `run_parity.py --branch-review` (`6/6`), and `run_parity.py --vault002` (`98/98`). [Audit](AAROGEN_AUTH004_REGRESSION_001_AUDIT.md) · [Test Report](AAROGEN_AUTH004_REGRESSION_001_TEST_REPORT.md).
+
+
+## ANDROID-004 | Native Doctor workspace | 12 December 2026
+
+**VERIFIED WITH LIMITATIONS** in the disposable environment. Doctor permissions and MFA, patient-controlled consent, signed report decryption, clinical records, lab orders, encrypted keys and Patient App regressions were exercised. The installed debug APK 0.4.0+5 passed the separate login through logout test. Cold starts were slow. Physical-device acceptance was not executed and production remains blocked.
+
+See the [implementation record](AAROGEN_ANDROID_004_CLOSURE.md), [test evidence](AAROGEN_ANDROID_004_TEST_REPORT.md) and [verified APK record](AAROGEN_ANDROID_004_APK_BUILD.md).
+
+
+## ANDROID-005 | 12 December 2026
+
+Native laboratory workspaces in apps/android/lib/features/lab, branch and staff checks in backend/app/booking, patient and doctor clinical integration, scoped Vite MFA, real AVD integration and packaged acceptance completed within sandbox limits. No new migration. Standalone debug 0.6.0+7 on com.aarogen.health matched the installed digest. The previous CLINICAL-004 binary was preserved with its launch configuration limitation.
+
+[Implementation and A through Z verification](AAROGEN_ANDROID_005_CLOSURE.md) | [API matrix](AAROGEN_ANDROID_005_API_MATRIX.md) | [Test evidence](AAROGEN_ANDROID_005_TEST_REPORT.md)
+
+
+## 12 December 2026 | CLINICAL-005 | VERIFIED WITH LIMITATIONS
+
+The isolated FastAPI booking service now supports reasoned correction, immutable drafts and issued versions, independent clinical review, QC revalidation, workstation Ed25519 signing, patient and consent-bound Doctor access, withdrawal and a wrong-identity hold. In-app notices are filtered on every refresh. A real Chromium and Android emulator journey exercised both encrypted PDF versions. The separately verified com.aarogen.health 0.7.0+8 debug package passed the installed staff check. See [A-Z closure](AAROGEN_CLINICAL_005_CLOSURE.md), [test report](AAROGEN_CLINICAL_005_TEST_REPORT.md) and [remaining work](AAROGEN_CLINICAL_005_REMAINING_WORK.md). Physical device NOT EXECUTED. Production BLOCKED. No real data, production activation or external delivery.
+
+
+## ANDROID-006 | 13 December 2026 | VERIFIED WITH LIMITATIONS in the isolated development environment. com.aarogen.health 0.8.0+9, 214216197 bytes. SHA-256 `B30B2712DE7A9B93C6678B1DE404294D10DB6747C5EF34ABA4B682135492875D`. 71 Flutter, 8 notification and 3 CLINICAL-005 tests passed. The native Patient V1/V2 integration and installed staff smoke passed. External delivery and production BLOCKED. Physical acceptance NOT EXECUTED. See AAROGEN_ANDROID_006_CLOSURE.md.

@@ -1,0 +1,5 @@
+# ANDROID-004 repository audit · 12 December 2026
+
+The shared main checkout already contains uncommitted SECURITY-001 and SECURITY-001-FIX work including Alembic 0025, MFA, pinning, rate limiting and Android integrity helpers. Preserve these edits. No applicable AGENTS.md was found. The Android baseline is health 0.3.1+4 with eight prior packages under apps/android/build/verified. The existing role card in apps/android/lib/app/app.dart exposes no doctor worklist. The patient workspace already has a protected session, encrypted key envelope, report verifier and native PDF renderer.
+
+The authoritative routes live in backend/app/api/v1/{auth,doctors,clinical_entries,consent}.py and backend/app/booking/app.py. The Vite DoctorPortal and frontend-vite/src/lib/api/endpoints.ts are the contract reference. The Next dashboard is a separate UI. Historical regression counts in SECURITY-001-FIX and ANDROID-003-FIX are baseline evidence only. See [security gate](AAROGEN_ANDROID_004_SECURITY_GATE.md) and [API inventory](AAROGEN_ANDROID_004_API_MATRIX.md).

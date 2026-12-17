@@ -9,11 +9,14 @@ import { DoctorClinicalEntryPage } from "./DoctorClinicalEntryPage";
 import { DoctorOrdersPage } from "./DoctorOrdersPage";
 import { DoctorReportsPage } from "./DoctorReportsPage";
 import { DoctorSettingsPage } from "./DoctorSettingsPage";
+import { DoctorAppointmentsPage } from "./DoctorAppointmentsPage";
+
+import { DoctorVerification } from "./DoctorVerification";
 
 export function DoctorPortal() {
   return (
     <PortalShell portalTitle="Doctor Portal" navGroups={DOCTOR_NAV_GROUPS}>
-      <Routes>
+      <DoctorVerification><Routes>
         <Route index element={<DoctorDashboardPage />} />
         <Route path="patients" element={<DoctorPatientsPage />} />
         <Route path="consent" element={<DoctorConsentPage />} />
@@ -31,10 +34,11 @@ export function DoctorPortal() {
           element={<DoctorClinicalEntryPage key="prescriptions" mode="prescriptions" />}
         />
         <Route path="orders" element={<DoctorOrdersPage />} />
+        <Route path="appointments" element={<DoctorAppointmentsPage />} />
         <Route path="reports" element={<DoctorReportsPage />} />
         <Route path="settings" element={<DoctorSettingsPage />} />
         <Route path="*" element={<Navigate to="/doctor" replace />} />
-      </Routes>
+      </Routes></DoctorVerification>
     </PortalShell>
   );
 }

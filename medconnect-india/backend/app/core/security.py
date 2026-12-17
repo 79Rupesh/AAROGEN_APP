@@ -37,6 +37,14 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         return False
 
 
+def password_needs_rehash(hashed_password: str) -> bool:
+    """Returns True if an Argon2id hash should be upgraded to current parameters."""
+    try:
+        return password_hasher.check_needs_rehash(hashed_password)
+    except Exception:
+        return False
+
+
 def generate_secure_token(nbytes: int = 32) -> str:
     """Generates an opaque, cryptographically random url-safe token."""
     return secrets.token_urlsafe(nbytes)

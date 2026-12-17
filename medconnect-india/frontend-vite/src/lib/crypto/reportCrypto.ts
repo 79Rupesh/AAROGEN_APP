@@ -11,6 +11,12 @@ export interface KeyCapsule {
 }
 
 export interface EncryptedReportResponse {
+  lifecycle?: string;
+  tenant_id?: string;
+  order_id?: string;
+  report_version?: number;
+  patient_public_key?: string;
+  issuance?: {id:string;number:number;source:string;key:string;site:string;challenge:string;issued:number;context:string};
   report_id: string;
   report_number: string;
   test_title: string;
@@ -357,6 +363,19 @@ export async function verifyAndDecryptReportBundle(
     throw new Error("Report is missing pathologist public key or Ed25519 signature.");
   }
 
+  if (bundle.lifecycle && !["CURRENT","SUPERSEDED"].includes(bundle.lifecycle)) {
+    throw new Error("Report withdrawn or on hold.");
+  }
+  if (bundle.issuance || bundle.metadata_payload.startsWith("aarogen-report:v2:")) {
+    const meta=bundle.issuance;
+    const recipient=bundle.patient_public_key || uint8ArrayToBase64(x25519.getPublicKey(recipientPrivateKey));
+    if (!meta || meta.number<2 || meta.number!==bundle.report_version || meta.id!==bundle.report_id ||
+        !bundle.tenant_id || !bundle.order_id || bundle.signer_key_status!=="ACTIVE" ||
+        bundle.metadata_payload!==["aarogen-report","v2",bundle.tenant_id,bundle.order_id,recipient,
+          bundle.content_sha256,meta.id,meta.number,meta.source,meta.key,meta.site,meta.challenge,meta.issued,meta.context].join(":")) {
+      throw new Error("Signed report version mismatch.");
+    }
+  }
   const sigValid = verifyReportSignature(
     bundle.metadata_payload,
     bundle.signature_ed25519,
@@ -366,6 +385,18 @@ export async function verifyAndDecryptReportBundle(
     throw new Error("Ed25519 pathologist signature verification failed.");
   }
 
+  const fields=bundle.metadata_payload.split(":");
+  let bound=fields[0]==="aarogen-report" ? fields[5]===bundle.content_sha256 :
+    fields.at(-1)===bundle.content_sha256;
+  if(bundle.metadata_payload.trimStart().startsWith("{")){
+    try{
+      const legacy=JSON.parse(bundle.metadata_payload);
+      bound=legacy.report_id===bundle.report_id && legacy.content_sha256===bundle.content_sha256;
+    }catch{bound=false;}
+  }
+  if (!bound) {
+    throw new Error("Signed SHA-256 digest mismatch.");
+  }
   const pdfBlob = await decryptReportPdf(
     bundle.ciphertext,
     bundle.nonce,

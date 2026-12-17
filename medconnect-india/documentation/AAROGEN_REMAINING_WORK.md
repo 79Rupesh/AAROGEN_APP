@@ -40,3 +40,23 @@ Continue LAB-002 with named clinical handoff, signed release, collector completi
 | REL-001 · Release | P0 · BLOCKED | Rehearse restore, run deployment security/acceptance tests, then switch approved routes. | Deployment configuration and traffic routing. | Pending production-equivalent recovery, legal/clinical sign-off and installed-client acceptance. | Deployment environment, credentials, hardware and release approval. |
 
 The next branch decision is independent review of the isolated [AUTH-004 results](AAROGEN_AUTH_004_REGRESSION_REPORT.md). Production activation and profile cutover require separate approval.
+
+
+## ANDROID-004 | 12 December 2026
+
+The tested development build is 0.4.0+5. Track [clinical, security and device gaps](AAROGEN_ANDROID_004_REMAINING_WORK.md) separately from the [implemented contracts](AAROGEN_ANDROID_004_API_MATRIX.md). The next proposed milestone is CLINICAL-004 for reviewed server-side clinical document and signing requirements. Production release and clinical activation remain blocked.
+
+
+## ANDROID-005 | 12 December 2026
+
+See [remaining Android and laboratory work](AAROGEN_ANDROID_005_REMAINING_WORK.md). Clinical and operational approvals, physical devices, full browser authoring, real hardware, production infrastructure and independent security review are outstanding. CLINICAL-005 is recommended for laboratory report amendment governance. Keep workstation-only review, sign and release restrictions. Do not enable the production clinical flows.
+
+
+## CLINICAL-005 | 12 December 2026
+
+Review the [clinical release gates](AAROGEN_CLINICAL_005_REMAINING_WORK.md) before any activation. Clinical SOPs, professional validation, infrastructure, independent security review, multilingual clinical PDF validation, physical-device testing, providers, privacy/legal and explicit authorization remain open. Recommend ANDROID-006 next. No production approval.
+
+
+## ANDROID-006 | 13 December 2026
+
+See AAROGEN_ANDROID_006_REMAINING_WORK.md. Provider, independent security, operational, clinical and production gates remain. Recommend ANDROID-007 for performance and physical devices. No work started on that milestone.

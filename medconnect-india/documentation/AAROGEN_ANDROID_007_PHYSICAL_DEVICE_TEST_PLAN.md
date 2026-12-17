@@ -1,0 +1,11 @@
+# ANDROID-007 | Physical-device plan
+
+**NOT EXECUTED.** adb devices -l listed no authorized phone at intake. Emulator measurements cannot validate ARM performance, biometric sensor behavior, real camera focus, manufacturer power policy or cellular transitions.
+
+1. Record authorization and a non-identifying device description, API, RAM, ABI and build fingerprint category. Use dedicated synthetic accounts and a private approved connection. Keep device protections enabled. Confirm the intended test certificate and APK hash before installation.
+2. On an older supported phone, a current phone and a constrained ARM64 model, collect at least ten cold, warm and hot launches. Record usable welcome, credential form, role dashboard, inbox, timeline, first verified PDF page and scanner readiness. Measure frame timings, CPU, memory and background wakeups in comparable builds. Exercise large fonts and both locales.
+3. Sign in, refresh, fail and pass TOTP, switch workspaces, revoke remotely, force-stop and resume. Confirm no protected surface appears before fresh authorization. Exercise credential fallback, cancellation, lockout, biometric enrollment change, key loss and sign-out recovery. Never retain biometric samples.
+4. Exercise denied, permanently denied and granted camera permission. Scan synthetic current, malformed and unsupported health cards and sample labels. Try another branch, repeated scans and background during scanning. Confirm server rejection and camera cleanup. No patient photos or real codes.
+5. Open the verified original, correction and withdrawn report. Reject tampering and stale links. Revoke consent and retry. Check protected recents and screenshots, clipboard, local files and post-logout account changes using sanitized assertions only.
+6. Switch between Wi-Fi, cellular and offline. Interrupt reads and writes, recover without duplicate submission. Test notification permission and settings. Actual delivery requires separate provider and recipient approval.
+7. Record outcomes, missing evidence, signed hashes, latency distributions and any crashes. Remove test sessions and tunnels. Stop on cross-account exposure, unexpected plaintext, missing consent checks, signature failure accepted as current, or unauthorized mobile release. Escalate any failure before broader distribution.

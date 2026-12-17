@@ -3,6 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import '../core/api_client.dart';
 import '../features/auth/auth_contracts.dart';
 import 'patient_strings.dart';
+import 'doctor_strings.dart';
+import 'lab_strings.dart';
+import 'mobile_strings.dart';
 
 class Words {
   const Words(this.locale);
@@ -10,7 +13,12 @@ class Words {
       Words(Localizations.localeOf(context));
   final Locale locale;
   String call(String key) => locale.languageCode == 'hi'
-      ? (_hindi[key] ?? patientHindi[key] ?? key)
+      ? (_hindi[key] ??
+            patientHindi[key] ??
+            doctorHindi[key] ??
+            labHindi[key] ??
+            mobileHindi[key] ??
+            key)
       : key;
 
   String problem(ApiProblem problem) => call(switch (problem) {

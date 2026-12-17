@@ -1,0 +1,102 @@
+name: AAROGEN Security Gates
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-and-export-security:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install security scanners
+        run: pip install --no-cache-dir ruff bandit pip-audit cyclonedx-bom
+      - name: Run Ruff Security SAST (runtime)
+        run: ruff check --no-cache --select S medconnect-india/backend/app medconnect-india/lab-gateway/aarogen_gateway
+      - name: Run Bandit SAST
+        run: bandit -r medconnect-india/backend/app medconnect-india/lab-gateway/aarogen_gateway -ll
+      - name: Run pip-audit
+        run: pip-audit -r medconnect-india/backend/requirements.txt
+      - name: Generate Python CycloneDX SBOM
+        run: cyclonedx-py requirements medconnect-india/backend/requirements.txt -o /tmp/backend-sbom.cdx.json
+      - name: Verify clean source export & integrity
+        run: |
+          python -u medconnect-india/scripts/export_clean_source.py --out /tmp/aarogen-export.zip
+          sha256sum /tmp/aarogen-export.zip > /tmp/aarogen-export.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-security-sbom
+          path: |
+            /tmp/backend-sbom.cdx.json
+            /tmp/aarogen-export.zip.sha256
+          retention-days: 14
+
+  web-and-desktop-supply-chain:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Audit Vite, Next.js, NestJS, and Desktop dependencies
+        run: |
+          npm --prefix medconnect-india/frontend-vite audit --omit=dev
+          npm --prefix medconnect-india/frontend audit --omit=dev
+          npm --prefix medconnect-india/backend-nest audit --omit=dev
+          npm --prefix medconnect-india/apps/desktop audit --omit=dev
+      - name: Verify frontend-vite typecheck, lint, test, and build
+        run: |
+          npm --prefix medconnect-india/frontend-vite ci --ignore-scripts
+          npm --prefix medconnect-india/frontend-vite run typecheck
+          npm --prefix medconnect-india/frontend-vite run lint
+          npm --prefix medconnect-india/frontend-vite test
+          npm --prefix medconnect-india/frontend-vite run build
+      - name: Generate Node CycloneDX/npm SBOMs
+        run: |
+          npm --prefix medconnect-india/frontend-vite sbom --sbom-format=cyclonedx --omit=dev > /tmp/frontend-vite-sbom.cdx.json
+          npm --prefix medconnect-india/frontend sbom --sbom-format=cyclonedx --omit=dev > /tmp/frontend-next-sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-sboms
+          path: /tmp/*-sbom.cdx.json
+          retention-days: 14
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  controlled-release-gate:
+    needs: [python-and-export-security, web-and-desktop-supply-chain, secret-scan]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: staging-approval
+    permissions:
+      contents: read
+    steps:
+      - name: Staging deployment approval gate
+        run: echo "All SECURITY-003 CI gates passed; awaiting manual environment approval before any staging deployment."

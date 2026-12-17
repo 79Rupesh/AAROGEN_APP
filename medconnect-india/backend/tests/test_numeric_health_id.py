@@ -69,7 +69,8 @@ async def test_printed_alias_links_lab_and_requests_consent(client):
     async with AsyncSessionLocal() as db:
         patient = GlobalPatient(full_name="Card Holder", permanent_patient_id=pid, legacy_patient_id=old)
         staff = User(email=f"{ref}@lab.test", password_hash="fixture", full_name="Reception")
-        doctor = User(email=f"{ref}@doctor.test", password_hash="fixture", full_name="Doctor", is_doctor=True, is_doctor_verified=True)
+        from app.core.security import hash_password
+        doctor = User(email=f"{ref}@doctor.test", password_hash=hash_password("TEST-ONLY-Doctor!23"), full_name="Doctor", is_doctor=True, is_doctor_verified=True)
         lab = Laboratory(name="Test lab", code=ref, license_number="Test")
         db.add_all([patient, staff, doctor, lab])
         await db.flush()
@@ -77,6 +78,8 @@ async def test_printed_alias_links_lab_and_requests_consent(client):
         await db.commit()
     staff_headers = {"Authorization": f"Bearer {await issue_test_token(staff.id)}"}
     doctor_headers = {"Authorization": f"Bearer {await issue_test_token(doctor.id)}"}
+    from session_helpers import activate_test_factor
+    await activate_test_factor(client, doctor_headers, "TEST-ONLY-Doctor!23")
     for identity in [old, pid]:
         qr = await client.post("/api/v1/patients/qr/resolve", json={"pid": identity}, headers=staff_headers)
         assert qr.status_code == 200 and qr.json()["permanent_patient_id"] == pid

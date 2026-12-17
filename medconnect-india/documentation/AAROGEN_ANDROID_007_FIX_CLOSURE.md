@@ -1,0 +1,3 @@
+# ANDROID-007-FIX | PARTIAL
+
+Handover and artifact identity VERIFIED. Root cause PARTIAL. Runtime remediation NOT EXECUTED pending attribution. Repeated stability and performance PARTIAL. Mobile security and scanner acceptance PARTIAL. Release runtime BLOCKED on approved HTTPS and pins. Physical device NOT EXECUTED. Production BLOCKED. No runtime modification or replacement package. See FIX_AUDIT, ANR_ROOT_CAUSE, STABILITY_TEST_REPORT, FIX_SECURITY_REPORT, FIX_APK_BUILD and the regression evidence in DESKTOP_001_TEST_REPORT. The Android focus timeouts remain independent of Windows foundation work.

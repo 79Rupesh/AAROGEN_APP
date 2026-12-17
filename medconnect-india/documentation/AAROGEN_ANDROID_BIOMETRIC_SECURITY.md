@@ -1,0 +1,10 @@
+# ANDROID-006 | Optional app lock
+
+The Flutter [local_auth package](https://pub.dev/packages/local_auth) was evaluated. The existing Kotlin host exposes the Android [system authentication prompt](https://developer.android.com/training/sign-in/biometric-auth) over aarogen/mobile, without a new package or a custom biometric algorithm. No fingerprint data is read.
+
+* Preferences and help shows device support. App lock is disabled until the user authenticates and selects 1, 5 or 15 minutes. The choice is device-wide in Flutter Secure Storage. Reconfiguring or disabling requires system authentication.
+* Android 30+ first requires the device credential. Following credential success the host attempts to create an Android Keystore biometric-enrollment marker. Strong biometrics may join the system credential option only while this key is usable. A missing or invalidated marker requires credential confirmation. The host checks again on biometric success. Marker failures restrict availability. Older supported versions use confirmed device credential.
+* The Flutter guard covers the navigator on cold start, hidden/paused and inactivity. A successful prompt triggers session revalidation. A rejected prompt leaves the guard closed. Recovery signs out before clearing the lock. Loss of connectivity cannot grant fresh authorization. Protected PDFs and workstation-only operations keep their existing keys and server controls.
+* The device credential is a shared trust anchor. Anyone trusted by Android on that device could satisfy the local layer. Use dedicated managed devices for staff according to approved policy. A local unlock cannot satisfy TOTP, renew a revoked grant or replace a workstation signature.
+
+The widget exercise uses injected confirmation outcomes and lifecycle events. Native availability is a separate capability probe. Actual enrollment change, biometric sensor success, lockout, secure credential recovery, OEM behavior and accessibility need physical-device verification. Do not infer hardware acceptance from a mock.

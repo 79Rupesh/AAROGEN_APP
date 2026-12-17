@@ -15,6 +15,8 @@ import 'package:health/features/patient/documents_screen.dart';
 import 'package:health/features/patient/patient_consent.dart';
 import 'package:health/features/patient/patient_repository.dart';
 import 'package:health/features/patient/patient_vault.dart';
+import 'package:health/features/doctor/doctor_repository.dart';
+import 'package:health/features/doctor/doctor_vault.dart';
 import 'package:health/features/patient/private_pdf.dart';
 import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
@@ -188,6 +190,11 @@ void main() {
     expect(object(isolated)['environment'], 'testing');
     final other = await _login(service, MemoryStore(), _other, Role.patient);
     final doctor = await _login(service, MemoryStore(), _doctor, Role.doctor);
+    await doctor.request(
+      'POST',
+      '/auth/mfa/verify',
+      json: {'code': _value('FIX_RECOVERY')},
+    );
     final staff = await _login(
       service,
       MemoryStore(),
@@ -552,6 +559,30 @@ void main() {
     );
     await _tap(tester, find.text('Close scanner'), 'camera cleanup');
 
+    // This verified TEST ONLY clinician has no prior key. Exercise the
+    // Android-to-FastAPI proof with a separate account from the browser import.
+    final clinician = DoctorRepository(doctor);
+    final me = await clinician.profile();
+    expect(me['encryption_key'], isNull);
+    final doctorVault = DoctorVault(clinician, field<String>(me, 'user_id'));
+    try {
+      await doctorVault.unlock(_passphrase, enroll: true);
+      final encrypted = await doctorVault.export();
+      doctorVault.lock();
+      await doctorVault.unlock(_passphrase, backup: encrypted);
+      expect(doctorVault.unlocked, isTrue);
+      await expectLater(
+        doctorVault.unlock(_passphrase, enroll: true),
+        throwsA(isA<ApiFailure>()),
+      );
+      expect(doctorVault.unlocked, isFalse);
+      debugPrint(
+        'TEST ONLY Android doctor key proof, backup and rotation refusal passed.',
+      );
+    } finally {
+      doctorVault.lock();
+      clinician.dispose();
+    }
     for (final session in [other, doctor, staff, web]) {
       await session.logout();
     }

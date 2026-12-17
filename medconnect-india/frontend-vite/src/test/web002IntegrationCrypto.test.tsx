@@ -66,6 +66,24 @@ describe("WEB-002-INTEGRATION X25519 + Ed25519 + SHA-256 browser crypto", () => 
     expect(Array.from(decrypted)).toEqual(Array.from(pdfBytes));
   });
 
+  it("TEST ONLY binds the V2 identity, lineage, digest, patient key and lifecycle", async () => {
+    const {bundle,patientPrivateKey}=await createValidBundle();
+    const signing=ed25519.utils.randomSecretKey();
+    const {x25519}=await import("@noble/curves/ed25519.js");
+    const recipient=uint8ArrayToBase64(x25519.getPublicKey(patientPrivateKey));
+    const issuance={id:"rep-2",number:2,source:bundle.report_id,key:"key",site:"site",challenge:"proof",issued:1,context:"c".repeat(64)};
+    const message=["aarogen-report","v2","lab","order",recipient,bundle.content_sha256,...Object.values(issuance)].join(":");
+    const valid={...bundle,issuance,report_id:issuance.id,report_version:2,tenant_id:"lab",order_id:"order",
+      signer_key_status:"ACTIVE",lifecycle:"CURRENT",metadata_payload:message,
+      signer_public_key_hex:uint8ArrayToHex(ed25519.getPublicKey(signing)),
+      signature_ed25519:uint8ArrayToBase64(ed25519.sign(new TextEncoder().encode(message),signing))};
+    await expect(verifyAndDecryptReportBundle(valid,patientPrivateKey)).resolves.toBeInstanceOf(Blob);
+    for(const changes of [{report_id:"rep-1"},{report_version:1},{order_id:"other"},{lifecycle:"WITHDRAWN"},
+      {issuance:{...issuance,source:"another"}},{tenant_id:"other"},{issuance:{...issuance,challenge:"replay"}}]){
+      await expect(verifyAndDecryptReportBundle({...valid,...changes},patientPrivateKey)).rejects.toThrow();
+    }
+  });
+
   it("rejects invalid Ed25519 signature (fail-closed)", async () => {
     const { bundle, patientPrivateKey } = await createValidBundle();
     const tampered = { ...bundle, metadata_payload: `${bundle.metadata_payload}:tampered` };

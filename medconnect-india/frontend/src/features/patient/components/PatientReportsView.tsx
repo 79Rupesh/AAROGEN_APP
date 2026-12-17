@@ -1,4 +1,5 @@
 "use client";
+import {checkBundle,reportVersion} from "@/lib/reportVersion";
 
 import React, { useEffect, useMemo, useState } from "react";
 import { usePatientPortalData } from "../hooks/usePatientPortalData";
@@ -75,6 +76,7 @@ export function PatientReportsView() {
     setDecryptingId(report.report_id);
     try {
       const bundle = await patientService.getEncryptedReport(report.report_id);
+      checkBundle(report.report_id, bundle);
       const pdfBlob = await decryptReportPdf(
         bundle.ciphertext,
         bundle.nonce,
@@ -246,7 +248,7 @@ export function PatientReportsView() {
                   <FileText className="w-4 h-4 text-[#087E8B]" />
                   <span className="text-sm font-bold text-[#123D50]">{rep.test_title}</span>
                   <code className="px-2 py-0.5 rounded bg-[#F3F8FA] text-[11px] font-mono text-[#172B36] border border-slate-200">
-                    {rep.report_number}
+                    {rep.report_number} · {reportVersion(rep).text}
                   </code>
                 </div>
                 <div className="text-xs text-[#647782]">
@@ -269,7 +271,7 @@ export function PatientReportsView() {
                 </button>
                 <button
                   type="button"
-                  disabled={!rep.has_patient_capsule || decryptingId === rep.report_id}
+                  disabled={reportVersion(rep).blocked || !rep.has_patient_capsule || decryptingId === rep.report_id}
                   onClick={() => handleDecrypt(rep)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#087E8B] hover:bg-[#0B5F70] disabled:opacity-50 text-white text-xs font-semibold"
                 >

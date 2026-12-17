@@ -1,0 +1,7 @@
+# ANDROID-006 | FCM integration status
+
+**BLOCKED for live delivery.** No approved project, Android registration, service identity, callback trust, test recipients or provider review. No fabricated google-services file, credentials or Firebase medical datastore. The [Flutter FCM client](https://firebase.google.com/docs/cloud-messaging/flutter/client) and [HTTP v1 server API](https://firebase.google.com/docs/cloud-messaging/send/v1-api) are candidates for the approved environment.
+
+The Kotlin bridge creates six secret-visibility channels and checks device settings. The preferences screen explains purpose before a user requests [Android notification permission](https://developer.android.com/develop/ui/views/notifications/notification-permission). Denied users keep the inbox. Permanent denial links to system settings. Android 13+ still needs actual device testing.
+
+`DeviceBinding` serializes a supplied stream of initial/rotated tokens and can cancel/unbind. `PUT /devices` and `DELETE /devices/{installation}` enforce server ownership. Revocation removes registrations. The queue receives opaque targets only. The isolated transport exercises invalidation and retry. A live messaging SDK, persistent installation identity provisioning, approved target resolver, manifest service, notification display and real background callbacks remain disconnected. No real push or Firebase acknowledgment occurred. Future integration must provide explicit immutable pending intents, revalidate after account changes and keep payloads generic.

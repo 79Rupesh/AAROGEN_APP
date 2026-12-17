@@ -226,11 +226,13 @@ async def test_full_clinical_laboratory_workflow(client: AsyncClient):
 
 
     async with AsyncSessionLocal() as session:
-        doctor=User(email=f"review-{uid}@example.in",full_name="Reviewing doctor",is_doctor=True,is_doctor_verified=True,password_hash="unused")
+        doctor=User(email=f"review-{uid}@example.in",full_name="Reviewing doctor",is_doctor=True,is_doctor_verified=True,password_hash=hash_password("TEST-ONLY-Doctor!23"))
         session.add(doctor)
         await session.commit()
     doc_id=str(doctor.id)
     doc_h={"Authorization":f"Bearer {await issue_test_token(doc_id)}"}
+    from session_helpers import activate_test_factor
+    await activate_test_factor(client, doc_h, "TEST-ONLY-Doctor!23")
     private,public=crypto.generate_x25519_keypair()
     key=(await enroll_doctor_key(client,doc_h,doc_id,private,public)).json()
     incomplete_consent = await client.post("/api/v1/doctors/consent-requests", headers=doc_h, json={

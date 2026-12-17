@@ -107,12 +107,7 @@ class MockSMSProvider(BaseSMSProvider):
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "_dev_otp": otp_code  # Only accessible by tests in memory
         })
-        logger.info(
-            "MockSMSProvider dispatched OTP for purpose=%s to %s****%s",
-            purpose,
-            phone_number[:5],
-            phone_number[-2:]
-        )
+        logger.info("Synthetic verification dispatch recorded")
         return True
 
 
@@ -127,10 +122,10 @@ class TwilioSMSProvider(BaseSMSProvider):
         import httpx
         norm_dest = normalize_indian_mobile(phone_number)
         url = f"https://api.twilio.com/2010-04-01/Accounts/{settings.TWILIO_ACCOUNT_SID}/Messages.json"
-        body = f"Your MedConnect India verification code for {purpose} is {otp_code}. Valid for {settings.OTP_EXPIRY_SECONDS // 60} minutes. Do not share this code."
+        body = f"Your AAROGEN verification code is {otp_code}. Valid for {settings.OTP_EXPIRY_SECONDS // 60} minutes. Do not share this code."
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False) as client:
                 resp = await client.post(
                     url,
                     auth=(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN),
@@ -189,7 +184,7 @@ class OTPService:
         except Exception:
             accepted = False
         if not accepted:
-            logger.warning("OTP provider acceptance unconfirmed for purpose=%s", purpose)
+            logger.warning("OTP provider acceptance unconfirmed")
         return accepted
 
     @classmethod

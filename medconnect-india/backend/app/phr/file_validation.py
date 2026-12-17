@@ -10,8 +10,13 @@ class InvalidDocument(ValueError):
     pass
 
 
+ALLOWED_UPLOAD_MIMES = frozenset({"application/pdf", "image/png", "image/jpeg"})
+
+
 def inspect_upload(mime: str, data: bytes) -> None:
-    result = subprocess.run(
+    if mime not in ALLOWED_UPLOAD_MIMES:
+        raise InvalidDocument("Document structure is invalid or unsupported")
+    result = subprocess.run(  # noqa: S603  # Fixed argv with allowlisted MIME; isolates parser from API process.
         [sys.executable, "-m", "app.phr.file_validation", mime],
         cwd=Path(__file__).resolve().parents[2],
         input=data,

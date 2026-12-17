@@ -6,15 +6,23 @@ import '../core/api_client.dart';
 import '../core/widgets.dart';
 import '../features/auth/auth_contracts.dart';
 import '../features/auth/auth_screen.dart';
+import '../features/doctor/doctor_workspace.dart';
 import '../features/auth/session_controller.dart';
-import '../features/lab/health_card_scanner.dart';
+import '../features/lab/lab_workspace.dart';
 import '../features/patient/patient_dashboard.dart';
 import 'configuration.dart';
+import 'app_guard.dart';
 import 'strings.dart';
 import 'theme.dart';
 
 class AarogenApp extends StatefulWidget {
-  const AarogenApp({required this.config, required this.session, super.key});
+  const AarogenApp({
+    required this.config,
+    required this.session,
+    this.protection,
+    super.key,
+  });
+  final DeviceProtection? protection;
   final AppConfig? config;
   final SessionController? session;
 
@@ -31,7 +39,9 @@ class _AarogenAppState extends State<AarogenApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(widget.session?.restore());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(widget.session?.restore());
+    });
   }
 
   @override
@@ -48,7 +58,10 @@ class _AarogenAppState extends State<AarogenApp> with WidgetsBindingObserver {
     } else if (state == AppLifecycleState.resumed) {
       final at = _backgroundAt;
       _backgroundAt = null;
-      if (at != null) unawaited(widget.session?.revalidate());
+      // AppGuard revalidates after system unlock when a device lock is active.
+      if (at != null && widget.protection == null) {
+        unawaited(widget.session?.revalidate());
+      }
     }
   }
 
@@ -62,6 +75,14 @@ class _AarogenAppState extends State<AarogenApp> with WidgetsBindingObserver {
     supportedLocales: const [Locale('en'), Locale('hi')],
     localizationsDelegates: GlobalMaterialLocalizations.delegates,
     initialRoute: '/',
+    builder: (context, child) =>
+        widget.session != null && widget.protection != null
+        ? AppGuard(
+            session: widget.session!,
+            protection: widget.protection!,
+            child: child!,
+          )
+        : child!,
     home: Builder(
       builder: (context) {
         final config = widget.config;
@@ -90,6 +111,7 @@ class _AarogenAppState extends State<AarogenApp> with WidgetsBindingObserver {
                   children: [
                     Image.asset(
                       Brand.logo,
+                      cacheWidth: 384,
                       height: 104,
                       excludeFromSemantics: true,
                     ),
@@ -165,9 +187,17 @@ class _AarogenAppState extends State<AarogenApp> with WidgetsBindingObserver {
                           changeLanguage: (locale) =>
                               setState(() => _locale = locale),
                         )
-                      : _RoleWorkspace(
+                      : selected.role == Role.doctor
+                      ? DoctorWorkspace(
                           session,
-                          selected,
+                          key: ValueKey(selected),
+                          changeLanguage: (locale) =>
+                              setState(() => _locale = locale),
+                        )
+                      : LabWorkspace(
+                          session,
+                          changeLanguage: (locale) =>
+                              setState(() => _locale = locale),
                           key: ValueKey(selected),
                         ),
                 _ => _WorkspaceSelection(session),
@@ -207,58 +237,6 @@ class _WorkspaceSelection extends StatelessWidget {
               ),
             ),
           TextButton(onPressed: session.logout, child: Text(words('Sign out'))),
-        ],
-      ),
-    );
-  }
-}
-
-class _RoleWorkspace extends StatelessWidget {
-  const _RoleWorkspace(this.session, this.workspace, {super.key});
-  final SessionController session;
-  final Workspace workspace;
-
-  @override
-  Widget build(BuildContext context) {
-    final words = Words.of(context);
-    final profile = session.profile!;
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(words.role(workspace.role)),
-        actions: [
-          if (profile.workspaces.length > 1)
-            IconButton(
-              tooltip: words('Switch workspace'),
-              onPressed: session.chooseWorkspace,
-              icon: const Icon(Icons.swap_horiz),
-            ),
-          IconButton(
-            tooltip: words('Sign out'),
-            onPressed: session.logout,
-            icon: const Icon(Icons.logout),
-          ),
-        ],
-      ),
-      body: PageContent(
-        children: [
-          Text(profile.name, style: Theme.of(context).textTheme.headlineSmall),
-          if (workspace.labName case final lab?) Text(lab),
-          if (workspace.role == Role.doctor)
-            MessagePanel(
-              words(
-                profile.verifiedDoctor
-                    ? 'Professional verification confirmed'
-                    : 'Professional verification required',
-              ),
-            ),
-          if (workspace.labId != null)
-            HealthCardScanner(session)
-          else
-            MessagePanel(
-              words(
-                'Clinical tools will be available in a later Android milestone.',
-              ),
-            ),
         ],
       ),
     );

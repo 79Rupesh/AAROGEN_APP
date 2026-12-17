@@ -97,6 +97,9 @@ describe("WEB-003 Doctor Portal", () => {
   it("renders unverified doctor status accurately and never marks unverified doctors as verified", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
+      if (url.endsWith("/auth/mfa/status")) return Promise.resolve(Response.json({
+        enabled: true, verified: true, expires_at: new Date(Date.now() + 900000).toISOString(),
+      }));
       if (url.endsWith("/doctors/me")) {
         return Promise.resolve(
           new Response(
@@ -138,6 +141,9 @@ describe("WEB-003 Doctor Portal", () => {
     const user = userEvent.setup();
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url = String(input);
+      if (url.endsWith("/auth/mfa/status")) return Promise.resolve(Response.json({
+        enabled: true, verified: true, expires_at: new Date(Date.now() + 900000).toISOString(),
+      }));
       if (url.endsWith("/doctors/laboratories")) {
         return Promise.resolve(
           new Response(
@@ -187,6 +193,9 @@ describe("WEB-003 Doctor Portal", () => {
 
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url = String(input);
+      if (url.endsWith("/auth/mfa/status")) return Promise.resolve(Response.json({
+        enabled: true, verified: true, expires_at: new Date(Date.now() + 900000).toISOString(),
+      }));
       if (url.endsWith("/doctors/patients")) {
         return Promise.resolve(
           new Response(
@@ -301,6 +310,9 @@ describe("WEB-003 Doctor Portal", () => {
 
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
+      if (url.endsWith("/auth/mfa/status")) return Promise.resolve(Response.json({
+        enabled: true, verified: true, expires_at: new Date(Date.now() + 900000).toISOString(),
+      }));
       if (url.endsWith("/doctors/reports")) {
         return Promise.resolve(
           new Response(

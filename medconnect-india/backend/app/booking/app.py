@@ -17,7 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import TenantContext, get_current_user
 from app.api.v1 import auth, billing, doctors, patients
-from app.api.v1.clinical_entries import authorized_grant, DoctorOrder
+from app.api.v1.clinical_entries import authorized_grant, DoctorOrder, prior_receipt
+from app.api.doctor_access import require_doctor_session
 from app.models.laboratory import LaboratoryRole
 from app.schemas.patient import EncryptedReportResponse
 from app.api.v1.diagnostics import place_order
@@ -64,7 +65,8 @@ BASE = "/labs/{lab}/branches/{site}"
 async def actor(
     request: Request, db: DB, user: Annotated[User, Depends(get_current_user)]
 ):
-    lab = request.path_params.get("lab") or request.path_params.get("lab_id")
+    lab = (request.path_params.get("lab") or request.path_params.get("lab_id")
+           or request.path_params.get("laboratory_id"))
     sid = request.state.session_id
     if lab:
         try:
@@ -94,6 +96,19 @@ async def actor(
     )
     if not live:
         raise HTTPException(401, "Session expired")
+    # Patient bookings and doctor orders have their own access checks. All
+    # staff requests run through this dependency, including raw API calls.
+    if lab and request.scope["route"].name not in {
+        "reserve", "cancel", "reschedule", "doctor_order", "doctor_order_status",
+    }:
+        from .staff import require_staff_factor
+        # A patient may still track their own booking through RLS.
+        own = request.scope["route"].name == "workflow" and user.global_patient_id and await db.scalar(
+            text("SELECT true FROM booking_sandbox.bookings WHERE lab=:lab AND id=:id AND patient=:patient"),
+            dict(lab=lab, id=request.path_params["booking"], patient=user.global_patient_id),
+        )
+        if not own:
+            await require_staff_factor(request, db, user, lab)
     if lab and request.method != "GET":
         await execute(
             db,
@@ -797,6 +812,7 @@ async def workflow(lab: UUID, site: UUID, booking: UUID, user: Actor, db: DB):
             else "UNPAID"
         ),
         "invoice_id": bill["id"] if bill else None,
+        "receipt_ids": [entry["id"] for entry in bill["receipts"]] if bill else [],
         "due": bill["due"] if bill else row["total"],
         "samples": samples,
         "reports": reports,
@@ -870,23 +886,34 @@ async def collect_at_desk(
 
 
 @router.get("/me/notifications")
-async def notifications(user: Actor, db: DB, offset: int = Query(0, ge=0)):
-    return await rows(
+async def notifications(user: Actor, db: DB, offset: int = Query(0, ge=0, le=100000)):
+    from .versioning import report_notices
+    page_end=offset+50
+    feed=list(await rows(
         db,
         """SELECT e.id,e.kind,e.created_at,b.reference FROM booking_sandbox.events e
         JOIN booking_sandbox.bookings b ON b.id=e.booking WHERE b.patient=:p
         AND e.kind IN ('BOOKING_CONFIRMED','BOOKING_CANCELLED','BOOKING_RESCHEDULED','SAMPLE_COLLECTED')
-        ORDER BY e.created_at DESC,e.id LIMIT 50 OFFSET :offset""",
-        p=patient_id(user),
-        offset=offset,
-    )
+        ORDER BY e.created_at DESC,e.id LIMIT :n""", p=patient_id(user), n=page_end))
+    owned=await patients.list_patient_reports(user,db)
+    updates=await report_notices(db,((r.tenant_id,r.report_id) for r in owned),page_end)
+    for change in updates:
+        instruction = ("View the updated report securely." if change["kind"]=="CORRECTED"
+                       else "Do not use this report. Contact the laboratory.")
+        feed.append({"id": change["id"], "kind": "REPORT_"+change["kind"],
+                     "created_at": change["at"], "reference": instruction})
+    feed.sort(key=lambda event:(-event["created_at"].timestamp(),str(event["id"])))
+    return feed[offset:page_end]
 
 
-@router.post(BASE + "/doctor-orders", status_code=201)
+@router.post(BASE + "/doctor-orders", status_code=201, dependencies=[Depends(require_doctor_session)])
 async def doctor_order(lab: UUID, site: UUID, data: DoctorOrder, user: Actor, db: DB):
     grant = await authorized_grant(db, user, data.consent_id)
     if grant.disclosing_tenant_id != lab:
         raise HTTPException(403, "This consent does not cover the selected laboratory")
+    previous, receipt = await prior_receipt(db, user, data, "DOCTOR_ORDER_CREATED", site)
+    if previous:
+        return {"id": previous["order"], "order_number": previous["reference"], "status": previous["initial_status"]}
     profile = await public_schedule(db, lab, site)
     if profile.closed:
         raise HTTPException(409, "Branch closed")
@@ -933,13 +960,14 @@ async def doctor_order(lab: UUID, site: UUID, data: DoctorOrder, user: Actor, db
         "DOCTOR_ORDER_CREATED",
         user.id,
         lab,
-        details={"consent_id": grant.id, "order": order.id, "branch": site},
+        details={"consent_id": grant.id, "order": order.id, "branch": site,
+                 "reference": order.order_number, "initial_status": order.status, **receipt},
     )
     await db.commit()
     return {"id": order.id, "order_number": order.order_number, "status": order.status}
 
 
-@router.get(BASE + "/doctor-orders/{consent_id}")
+@router.get(BASE + "/doctor-orders/{consent_id}", dependencies=[Depends(require_doctor_session)])
 async def doctor_order_status(
     lab: UUID, site: UUID, consent_id: UUID, user: Actor, db: DB
 ):
@@ -963,29 +991,62 @@ async def doctor_order_status(
 
 
 def create_app():
+    from .staff import install_staff
+    from .virtual_print import router as print_router
+    from .gateway import router as gateway_router
+    from .mobile import router as mobile_router
+    from .corrections import router as correction_router
     from .bench import router as bench_router
     from .quality import router as quality_router
     from .release import router as release_router
     from .home import router as home_router
     from .handoffs import router as handoff_router
-    from app.api.v1 import consent
+    from app.api.v1 import consent, clinical_entries
     if settings.ENVIRONMENT != "testing":
         raise RuntimeError("LAB-002 requires an isolated testing environment")
     app = FastAPI(title="AAROGEN laboratory booking sandbox", version="1.0")
 
     async def isolated_db():
         async with AsyncSessionLocal() as db:
+            from sqlalchemy import event as sql_event
+            from app.core.config import settings as runtime_settings
+
+            @sql_event.listens_for(db.sync_session, "after_begin")
+            def enable_inbox(_session, _transaction, connection):
+                connection.execute(text("""SELECT set_config('app.android006','on',true),
+                                   set_config('app.reminder_minutes',:lead,true)"""),
+                                   {"lead":str(runtime_settings.MOBILE_REMINDER_MINUTES)})
+
             await _verify_runtime(db)
+            db.info["clinical005"] = True
             yield db
 
     app.dependency_overrides[get_db] = isolated_db
     app.include_router(auth.router, prefix="/api/v1/auth")
     app.include_router(router, prefix="/api/v1")
+    app.include_router(print_router, prefix="/api/v1")
+    app.include_router(gateway_router, prefix="/api/v1")
     app.include_router(bench_router, prefix="/api/v1")
+    app.include_router(mobile_router, prefix="/api/v1")
+    app.include_router(correction_router, prefix="/api/v1")
     app.include_router(quality_router, prefix="/api/v1")
     app.include_router(release_router, prefix="/api/v1")
     app.include_router(home_router, prefix="/api/v1")
     app.include_router(handoff_router, prefix="/api/v1")
+    app.include_router(clinical_entries.router, prefix="/api/v1")
+    from app.api.v1 import clinical_004
+    app.include_router(clinical_004.router, prefix="/api/v1")
+    install_staff(app)
+    from app.api.v1 import inventory
+    app.get("/api/v1/laboratories/{laboratory_id}/reagents", dependencies=[Depends(actor)])(inventory.list_reagents)
+    app.get("/api/v1/doctors/me")(doctors.get_doctor_overview)
+    app.get("/api/v1/doctors/laboratories")(doctors.list_active_laboratories_for_doctor)
+    app.get("/api/v1/doctors/consent-requests")(doctors.list_doctor_consent_requests)
+    app.post("/api/v1/doctors/consent-requests", status_code=201)(doctors.request_patient_consent)
+    app.get("/api/v1/doctors/notifications")(doctors.list_doctor_notifications)
+    app.get("/api/v1/consent")(consent.list_my_consents)
+    app.post("/api/v1/consent/{consent_id}/approve")(consent.approve_consent_grant)
+    app.post("/api/v1/consent/{consent_id}/reject")(consent.reject_consent_grant)
     app.post("/api/v1/doctors/encryption-key/challenge")(doctors.create_doctor_key_challenge)
     app.post("/api/v1/doctors/encryption-key")(doctors.enroll_doctor_encryption_key)
     app.get("/api/v1/doctors/reports/{report_id}/capsule")(doctors.get_doctor_decryption_capsule)
@@ -1006,7 +1067,9 @@ def create_app():
                 LEFT JOIN branch_sandbox.laboratory_branches b ON (b.laboratory_id,b.id)=(g.laboratory_id,g.origin_branch_id)
                 LEFT JOIN users u ON u.id=d.signer_user_id WHERE d.id=:report AND d.tenant_id=:lab""",
                 report=report.report_id,lab=report.tenant_id)
-            items.append({**report.model_dump(), **(metadata or {})})
+            from .versioning import visibility
+            view = await visibility(db,report.tenant_id,report.order_id,report.report_id)
+            items.append({**report.model_dump(), **(metadata or {}), **view})
         return items
 
     @app.get(
@@ -1019,7 +1082,14 @@ def create_app():
             item.report_id == report_id and item.has_patient_capsule for item in owned
         ):
             raise HTTPException(404, "Released report unavailable")
-        return await patients.get_encrypted_report(report_id, user, db)
+        report = next(r for r in owned if r.report_id==report_id)
+        await set_tenant_context(db, report.tenant_id)
+        from .versioning import protected_access
+        state = await protected_access(db,report.tenant_id,report.order_id,report_id,user)
+        bundle = await patients.get_encrypted_report(report_id, user, db)
+        await db.commit()
+        return bundle.model_copy(update={"issuance":state.get("issuance"),"lifecycle":state["lifecycle"],
+                                         "tenant_id":report.tenant_id,"order_id":report.order_id})
 
     app.get("/api/v1/doctors/patients")(doctors.list_authorized_patients)
     app.get("/api/v1/doctors/reports")(doctors.list_authorized_reports)

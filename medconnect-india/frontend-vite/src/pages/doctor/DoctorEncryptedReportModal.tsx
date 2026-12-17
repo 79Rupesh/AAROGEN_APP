@@ -52,28 +52,50 @@ export function DoctorEncryptedReportModal({ report, onClose }: DoctorEncryptedR
   const [decrypting, setDecrypting] = useState(false);
   const [error, setError] = useState<{ message: string; status?: number } | null>(null);
 
-  const decryptWithKey = useCallback(async (target: EncryptedReportResponse, privKey: Uint8Array) => {
+  const sequence=useRef(0);
+  const cancel=useCallback(()=>{sequence.current++;},[]);
+  const decryptWithKey = useCallback(async (target: EncryptedReportResponse, privKey: Uint8Array, refresh=true) => {
+    const current=sequence.current;
     setDecrypting(true);
     setError(null);
     try {
+      if(refresh){
+        const raw=await apiFetch<DoctorCapsuleBundle>(endpoints.doctors.reportCapsule(report.report_id));
+        const capsule=raw.re_encrypted_key_capsule || raw.key_capsule;
+        if(!capsule || raw.doctor_key_status?.toUpperCase()==="REVOKED" ||
+           raw.report_id!==target.report_id || raw.content_sha256!==target.content_sha256 ||
+           raw.lifecycle!==target.lifecycle) throw new Error("Authorization or report status changed. Refresh history.");
+        target={...raw,key_capsule:capsule};
+      }
+      if(target.report_id!==report.report_id) throw new Error("Unexpected report.");
       const pdfBlob = await verifyAndDecryptReportBundle(target, privKey);
+      if(current!==sequence.current) return;
       const url = URL.createObjectURL(pdfBlob);
       if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
       blobUrlRef.current = url;
       setBlobUrl(url);
     } catch (err) {
+      if(current!==sequence.current) return;
       setError({ message: err instanceof Error ? err.message : "Failed to decrypt report." });
     } finally {
       privKey.fill(0);
-      setDecrypting(false);
+      if(current===sequence.current) setDecrypting(false);
     }
-  }, []);
+  }, [report.report_id]);
 
   const loadCapsule = useCallback(async () => {
+    const current=++sequence.current;
+    setBlobUrl(null);
+    setBundle(null);
+    setDecrypting(false);
     setLoading(true);
     setError(null);
     try {
       const raw = await apiFetch<DoctorCapsuleBundle>(endpoints.doctors.reportCapsule(report.report_id));
+      if(current!==sequence.current) return;
+      if(raw.report_id!==report.report_id || (report.lifecycle && raw.lifecycle!==report.lifecycle)) {
+        throw new Error("Report version changed. Refresh history.");
+      }
       const capsule = raw.re_encrypted_key_capsule || raw.key_capsule;
       if (!capsule) {
         throw new Error("No active doctor re-encrypted key capsule available for this report.");
@@ -86,27 +108,29 @@ export function DoctorEncryptedReportModal({ report, onClose }: DoctorEncryptedR
       setHasVault(Boolean(loadDoctorVaultFromStorage()));
       const memKey = getActiveDoctorPrivateKey();
       if (memKey) {
-        await decryptWithKey(normalized, memKey);
+        await decryptWithKey(normalized, memKey, false);
       }
     } catch (err) {
+      if(current!==sequence.current) return;
       setError({
         message: err instanceof Error ? err.message : "Unable to fetch authorized report capsule.",
         status: err instanceof ApiError ? err.status : undefined,
       });
     } finally {
-      setLoading(false);
+      if(current===sequence.current)setLoading(false);
     }
-  }, [report.report_id, decryptWithKey]);
+  }, [report.report_id,report.lifecycle,decryptWithKey]);
 
   useEffect(() => {
     void loadCapsule();
     return () => {
+      cancel();
       if (blobUrlRef.current) {
         URL.revokeObjectURL(blobUrlRef.current);
         blobUrlRef.current = null;
       }
     };
-  }, [loadCapsule]);
+  }, [loadCapsule,cancel]);
 
   const handlePassphraseUnlock = async (e: React.FormEvent) => {
     e.preventDefault();

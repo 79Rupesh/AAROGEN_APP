@@ -8,9 +8,13 @@ import '../../app/theme.dart';
 import '../../core/api_client.dart';
 import '../../core/widgets.dart';
 import '../auth/session_controller.dart';
+import '../auth/auth_contracts.dart';
+import '../mobile/notice_center.dart';
 import 'booking_repository.dart';
 import 'booking_screen.dart';
+import 'clinical_records.dart';
 import 'documents_screen.dart';
+import 'finance_screen.dart';
 import 'medical_records.dart';
 import 'patient_consent.dart';
 import 'patient_profile.dart';
@@ -91,16 +95,32 @@ class _PatientDashboardState extends State<PatientDashboard>
               )
             : Padding(
                 padding: const EdgeInsets.all(12),
-                child: Image.asset(Brand.logo, excludeFromSemantics: true),
+                child: Image.asset(
+                  Brand.logo,
+                  cacheWidth: 128,
+                  excludeFromSemantics: true,
+                ),
               ),
         title: Text(_section == null ? 'AAROGEN' : words(_section!)),
         actions: [
           if (patient.hasBooking)
-            IconButton(
-              tooltip: words('Notifications'),
-              onPressed: () => _navigate(1, bookingMode: 2),
-              icon: const Icon(Icons.notifications_outlined),
-            ),
+            InboxButton(widget.session, Role.patient, (target) {
+              switch (target.route) {
+                case 'reports':
+                  _navigate(
+                    2,
+                    section: 'Reports for this order',
+                    orderId: target.order,
+                  );
+                case 'bookings':
+                  _navigate(1, bookingMode: 1);
+                case 'consents':
+                  _navigate(3, section: 'Consent Management');
+                case 'appointments':
+                case 'prescriptions':
+                  _navigate(2, section: 'Doctor records');
+              }
+            }),
           if (profile.workspaces.length > 1)
             IconButton(
               tooltip: words('Switch workspace'),
@@ -123,6 +143,16 @@ class _PatientDashboardState extends State<PatientDashboard>
           (_, 'Personal information') => [PatientProfilePanel(patient)],
           (_, 'Account security') => [_security(context)],
           (_, 'Historical documents') => [DocumentsScreen(patient)],
+          (_, 'Billing & Receipts') => [
+            PatientFinanceView(
+              repository: FinanceRepository(
+                widget.session.service.api,
+                '',
+                session: widget.session,
+              ),
+            ),
+          ],
+          (_, 'Doctor records') => [ClinicalRecords(patient)],
           (0, _) => _home(context),
           (1, _) => [
             BookingScreen(
@@ -135,8 +165,16 @@ class _PatientDashboardState extends State<PatientDashboard>
               ),
             ),
             _samples(context),
+            OutlinedButton(
+              onPressed: () => _navigate(1, section: 'Billing & Receipts'),
+              child: Text(words('Billing & Receipts')),
+            ),
           ],
           (2, _) => [
+            OutlinedButton(
+              onPressed: () => _navigate(2, section: 'Doctor records'),
+              child: Text(words('Doctor records')),
+            ),
             if (widget.session.service.api.config.phrBase != null)
               OutlinedButton(
                 onPressed: () => _navigate(2, section: 'Historical documents'),

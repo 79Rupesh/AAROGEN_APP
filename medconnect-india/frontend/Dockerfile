@@ -1,14 +1,14 @@
 # Multi-stage production Dockerfile for MedConnect India Next.js Frontend
 # Stage 1: Install dependencies
-FROM node:20-alpine AS deps
+FROM node:24-alpine AS deps
 RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
-RUN npm ci
+RUN npm ci --no-audit --no-fund
 
 # Stage 2: Build Next.js application
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 WORKDIR /app
 
 # Next.js resolves server-side rewrites at build time.
@@ -25,7 +25,7 @@ ENV NODE_ENV=production
 RUN npm run build
 
 # Stage 3: Minimal unprivileged production runner
-FROM node:20-alpine AS runner
+FROM node:24-alpine AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production

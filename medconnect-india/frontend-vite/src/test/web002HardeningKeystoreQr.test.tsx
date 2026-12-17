@@ -213,7 +213,10 @@ describe("WEB-002-HARDENING Browser Keystore & Digital Card QR Security", () => 
     );
 
     const qrImg = await screen.findByAltText(
-      /Scannable Digital Health Card QR code for Health ID 12345678901234/i
+      /Scannable Digital Health Card QR code for Health ID 12345678901234/i,
+      {},
+      // The real PNG encoder completes asynchronously on a shared CI host.
+      { timeout: 5000 }
     );
     expect(qrImg.getAttribute("src")).toMatch(/^data:image\/png;base64,/);
   });

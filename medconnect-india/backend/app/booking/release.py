@@ -99,11 +99,11 @@ async def case(db,lab,site,order):
     return origin["display_name"],results
 
 
-async def check_quality(db,lab,results,user,report=None):
+async def check_quality(db,lab,results,user,report=None,*,trace=None):
     for row in results:
         if not row["processing_site"]:
             raise HTTPException(409,"Branch-bound processing evidence required")
-        reason=await evaluate(db,lab,row["processing_site"],row["id"],user,report)
+        reason=await evaluate(db,lab,row["processing_site"],row["id"],user,report,trace=trace)
         if reason:
             if report is None:
                 await db.commit()
@@ -185,6 +185,10 @@ async def pdf_for_release(db,lab,site,order,user):
 
 @router.get("/cases/{order}/verified-pdf")
 async def pdf(lab:UUID,site:UUID,order:UUID,user:Actor,db:DB):
+    await case(db,lab,site,order)
+    if await db.scalar(text("SELECT EXISTS (SELECT FROM diagnostic_reports WHERE tenant_id=:l AND order_id=:o)"),
+                       {"l":lab,"o":order}):
+        raise HTTPException(409,"Use the protected issued report or amendment workflow")
     response,_=await pdf_for_release(db,lab,site,order,user)
     await record_audit_event(db,"VERIFIED_PDF_PREPARED",user.id,lab,details={"order":order,"branch":site})
     await db.commit()
@@ -228,7 +232,9 @@ async def release(lab:UUID,site:UUID,order:UUID,data:SignedRelease,user:Actor,db
     except ValueError:
         raise HTTPException(422,"Invalid signing or recipient key material") from None
     # Seal exactly the verified bytes. Client-supplied ciphertext could encrypt a different document.
-    report=await diagnostics.persist_signed_report(lab,envelope,user,db)
+    from .versioning import provenance
+    report=await diagnostics.persist_signed_report(lab,envelope,user,db,
+        provenance=(await provenance(db,lab,order))[0])
     # Evidence linkage, envelope, capsule and immutable clinical audit commit together.
     await check_quality(db,lab,results,user,report.id)
     if not await allowed(db,site,"SIGN",order):

@@ -16,6 +16,7 @@ import { AppointmentDesk } from "./AppointmentDesk";
 import { QualityPolicies } from "./QualityPolicies";
 import { AssignedClinicalWork } from "./AssignedClinicalWork";
 import { ClinicalAdministration } from "./ClinicalAdministration";
+import { LabFinancePage } from "./LabFinancePage";
 
 function LabRoleGuard({
   allowed,
@@ -72,6 +73,8 @@ function LabRoleHome() {
   }
 }
 
+import { DoctorVerification } from "../doctor/DoctorVerification";
+
 export function LabPortal() {
   const { role, labId } = useActiveLab();
   if (bookingSandbox && ["LAB_ADMIN","BRANCH_ADMIN","RECEPTIONIST","PATHOLOGIST","TECHNICIAN","PHLEBOTOMIST"].includes(role)) {
@@ -79,9 +82,9 @@ export function LabPortal() {
     return <PortalShell portalTitle="Laboratory Portal" navGroups={[{title:"Laboratory",items:[{label:clinical?"Assigned work":"Branch appointments",href:"/lab/intake"},
       {label:"Quality policies",href:"/lab/quality-policies"},
       ...(["LAB_ADMIN","BRANCH_ADMIN"].includes(role)?[{label:"Clinical administration",href:"/lab/clinical-administration"}]:[])]}]}>
-      <Routes><Route path="quality-policies" element={<QualityPolicies lab={labId} />} />
+      <DoctorVerification laboratory><Routes><Route path="quality-policies" element={<QualityPolicies lab={labId} />} />
         <Route path="clinical-administration" element={<LabRoleGuard allowed={["LAB_ADMIN","BRANCH_ADMIN"]}><ClinicalAdministration lab={labId}/></LabRoleGuard>} />
-        <Route path="*" element={clinical ? <AssignedClinicalWork/> : <AppointmentDesk />} /></Routes>
+        <Route path="*" element={clinical ? <AssignedClinicalWork/> : <AppointmentDesk />} /></Routes></DoctorVerification>
     </PortalShell>;
   }
 
@@ -170,6 +173,14 @@ export function LabPortal() {
           element={
             <LabRoleGuard allowed={["LAB_ADMIN", "PATHOLOGIST"]}>
               <PathologistDashboardPage />
+            </LabRoleGuard>
+          }
+        />
+        <Route
+          path="finance"
+          element={
+            <LabRoleGuard allowed={["LAB_ADMIN", "BRANCH_ADMIN", "RECEPTIONIST"]}>
+              <LabFinancePage />
             </LabRoleGuard>
           }
         />

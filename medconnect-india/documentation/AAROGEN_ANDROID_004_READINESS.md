@@ -32,3 +32,8 @@ Prepares `ANDROID-004` inside the existing `apps/android/` Flutter application (
 ## Next Implementation Checkpoint
 
 - Implement `apps/android/lib/features/doctor/` (Dashboard, Consent Request by Health ID, Clinical Entries & Orders, Doctor X25519 PoP Keystore + Backup Import/Export, Authorized Encrypted Report Viewer) and wire role routing in `apps/android/lib/app/app.dart` without altering verified Patient (`ANDROID-003-FIX`) or Lab QR scanner features.
+
+
+## 12 December 2026 | Follow-up
+
+The scope and next-checkpoint instructions above describe the earlier 0.3.1+4 baseline. The Doctor workspace now exists. Use [ANDROID-004 closure](AAROGEN_ANDROID_004_CLOSURE.md) for the 0.4.0+5 evidence and current activation limits.

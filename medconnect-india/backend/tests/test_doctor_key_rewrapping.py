@@ -143,6 +143,9 @@ async def test_patient_to_doctor_zero_knowledge_key_rewrapping_security(client: 
         other_pat_h = {"Authorization": f"Bearer {await issue_test_token(subject=str(other_pat_user.id))}"}
         lab_a_id, ord_1_id, gp_id = str(lab_a.id), str(ord_1.id), str(gp.id)
 
+    from session_helpers import activate_test_factor
+    await activate_test_factor(client, vdoc_h, "DocPass!2026")
+    await activate_test_factor(client, udoc_h, "DocPass!2026")
     # 3. Doctor X25519 Key Enrollment with Proof-of-Possession (and reject bad PoP!)
     doc_priv, doc_pub = crypto.generate_x25519_keypair()
     bad_ch = (await client.post("/api/v1/doctors/encryption-key/challenge", headers=vdoc_h, json={"public_key_b64": base64.b64encode(doc_pub).decode("ascii")})).json()

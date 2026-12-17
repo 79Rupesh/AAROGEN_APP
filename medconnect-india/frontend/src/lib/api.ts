@@ -180,6 +180,10 @@ export async function apiFetch(
     clearTimeout(timeout);
   }
 
+  if (res.status === 403 && res.headers.get("X-Aarogen-Step-Up") === "required" && typeof window !== "undefined") {
+    window.dispatchEvent(new Event("aarogen-step-up"));
+  }
+
   if (
     res.status === 401 &&
     !_retried &&

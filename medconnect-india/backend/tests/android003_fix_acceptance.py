@@ -213,8 +213,16 @@ async def device(vault_env, prefix, flutter, defines_file, config_file, tag, fix
         package = adb(prefix, "shell", "dumpsys", "package", PACKAGE, check=False)
         if b"android.permission.CAMERA" in package.stdout:
             adb(prefix, "shell", "pm", "revoke", PACKAGE, "android.permission.CAMERA")
-            adb(prefix, "shell", "pm", "clear-permission-flags", PACKAGE,
-                "android.permission.CAMERA", "user-set", "user-fixed")
+            reset = adb(prefix, "shell", "pm", "clear-permission-flags", PACKAGE,
+                        "android.permission.CAMERA", "user-set", "user-fixed", check=False)
+            if reset.returncode:
+                # Some API 30 system images omit clear-permission-flags. One
+                # prior denial still permits the real prompt. Never reset the
+                # device globally or treat a suppressed prompt as success.
+                state = adb(prefix, "shell", "dumpsys", "package", PACKAGE).stdout
+                camera = re.search(rb"android\.permission\.CAMERA: granted=false, flags=\[([^]]*)\]", state)
+                if not camera or b"FIXED" in camera[1]:
+                    raise RuntimeError("Camera test requires a promptable test-only Android installation")
     process = subprocess.Popen(command, cwd=ROOT / "apps" / "android")
     xml_path = f"/data/local/tmp/{tag}.xml"
     expired = False
@@ -327,6 +335,8 @@ async def test_android003_fix(vault_env, tmp_path):
             require(await client.post(f"/laboratories/{lab.id}/patients", headers=staff_headers, json={
                 "full_name": JOURNEY, "permanent_patient_id": owner.permanent_patient_id,
             }), 201)
+            from session_helpers import activate_test_factor
+            recovery = await activate_test_factor(client, doctor_headers, password, prefix="")
             requests = []
             for purpose in ("TEST ONLY approve and revoke", "TEST ONLY reject"):
                 requests.append(require(await client.post("/doctors/consent-requests", headers=doctor_headers, json={
@@ -364,7 +374,7 @@ async def test_android003_fix(vault_env, tmp_path):
                 "label": JOURNEY, "FIX_PASSWORD": password, "FIX_PASSPHRASE": passphrase,
                 "FIX_WEB_PASSPHRASE": web_phrase, "FIX_WEB_ENVELOPE": prepared["webEnvelope"],
                 "FIX_PATIENT": patient_user.email, "FIX_OTHER": other.email, "FIX_WEB": web.email,
-                "FIX_DOCTOR": doctor.email, "FIX_STAFF": staff.email, "FIX_OWNER_UUID": str(owner.id),
+                "FIX_RECOVERY": recovery[0], "FIX_DOCTOR": doctor.email, "FIX_STAFF": staff.email, "FIX_OWNER_UUID": str(owner.id),
                 "FIX_APPROVE_ID": requests[0], "FIX_REJECT_ID": requests[1],
                 "FIX_QR_VALID": prepared["valid"], "FIX_QR_MALFORMED": prepared["malformed"],
                 "FIX_QR_UNSUPPORTED": prepared["unsupported"], "FIX_QR_CHECKSUM": prepared["badChecksum"],

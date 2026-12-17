@@ -28,6 +28,13 @@ from app.models.consent import (
     DoctorReportKeyCapsule,
 )
 from app.models.qc import QualityControlLot, QualityControlRun
+from app.models.clinical_004 import (
+    ClinicalConsultation,
+    DoctorSigningKey,
+    ClinicalPrescription,
+    DoctorAvailabilitySlot,
+    DoctorAppointment,
+)
 
 __all__ = [
     "Base",
