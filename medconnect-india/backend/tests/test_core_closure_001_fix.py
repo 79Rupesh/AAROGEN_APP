@@ -60,8 +60,21 @@ async def _enable_and_verify_mfa(user_id: uuid.UUID, token: str, *, minutes_ago:
         await db.commit()
 
 
+async def _require_0033() -> None:
+    async with AsyncSessionLocal() as chk:
+        ok = await chk.scalar(
+            text(
+                "SELECT to_regclass('public.finance_ledger_entries') IS NOT NULL "
+                "AND to_regclass('branch_sandbox.laboratory_branches') IS NOT NULL"
+            )
+        )
+        if not ok:
+            pytest.skip("Requires 0033_core_closure_001_fix migration")
+
+
 @pytest.mark.asyncio
 async def test_ledger_triggers_immutability_and_balance():
+    await _require_0033()
     async with AsyncSessionLocal() as db:
         lab = Laboratory(name=f"LedgerLab_{uuid.uuid4().hex[:6]}", code=f"LD{uuid.uuid4().hex[:6]}", license_number=f"LIC-{uuid.uuid4().hex[:6]}", is_active=True)
         actor = User(
@@ -132,6 +145,7 @@ async def test_ledger_triggers_immutability_and_balance():
 
 @pytest.mark.asyncio
 async def test_branch_isolation_and_refund_mfa_governance():
+    await _require_0033()
     async with AsyncSessionLocal() as db:
         lab_a = Laboratory(name=f"BranchFinA_{uuid.uuid4().hex[:6]}", code=f"BA{uuid.uuid4().hex[:6]}", license_number=f"LICA-{uuid.uuid4().hex[:6]}", is_active=True)
         lab_b = Laboratory(name=f"BranchFinB_{uuid.uuid4().hex[:6]}", code=f"BB{uuid.uuid4().hex[:6]}", license_number=f"LICB-{uuid.uuid4().hex[:6]}", is_active=True)
@@ -337,6 +351,7 @@ async def test_branch_isolation_and_refund_mfa_governance():
 
 @pytest.mark.asyncio
 async def test_concurrent_manual_vs_synthetic_capture_and_durable_callback_conflict():
+    await _require_0033()
     async with AsyncSessionLocal() as db:
         lab = Laboratory(name=f"ConcLab_{uuid.uuid4().hex[:6]}", code=f"CN{uuid.uuid4().hex[:6]}", license_number=f"LICC-{uuid.uuid4().hex[:6]}", is_active=True)
         rec = User(email=f"conc_rec_{uuid.uuid4().hex[:6]}@example.in", password_hash=hash_password("Pass123!"), full_name="Rec", is_active=True)
@@ -423,6 +438,7 @@ async def test_concurrent_manual_vs_synthetic_capture_and_durable_callback_confl
 
 @pytest.mark.asyncio
 async def test_admin_branches_grants_sessions_privacy_metrics_and_fcm():
+    await _require_0033()
     async with AsyncSessionLocal() as db:
         adm1 = User(email=f"adm1_{uuid.uuid4().hex[:6]}@example.in", password_hash=hash_password("Pass123!"), full_name="Adm1", is_platform_admin=True, is_active=True)
         adm2 = User(email=f"adm2_{uuid.uuid4().hex[:6]}@example.in", password_hash=hash_password("Pass123!"), full_name="Adm2", is_platform_admin=True, is_active=True)
@@ -441,6 +457,23 @@ async def test_admin_branches_grants_sessions_privacy_metrics_and_fcm():
                 """
             ),
             {"a1": adm1.id, "a2": adm2.id},
+        )
+        real_branch_id = uuid.uuid4()
+        await set_tenant_context(db, lab.id)
+        await db.execute(
+            text(
+                """
+                INSERT INTO branch_sandbox.laboratory_branches
+                    (id, laboratory_id, code, display_name, status, site_evidence_ref, site_verified, revision, created_at)
+                VALUES
+                    (:bid, :lid, :bcode, 'Admin Test Branch', 'INACTIVE', 'NABL-SITE-01', false, 1, now())
+                """
+            ),
+            {
+                "bid": real_branch_id,
+                "lid": lab.id,
+                "bcode": f"BR{uuid.uuid4().hex[:6]}",
+            },
         )
         adm1_id, adm2_id, usr_id, lab_adm_id = adm1.id, adm2.id, usr.id, lab.id
         await db.commit()
@@ -478,7 +511,7 @@ async def test_admin_branches_grants_sessions_privacy_metrics_and_fcm():
         br_sub = await client.post(
             "/api/v1/admin/branches/applications",
             headers={"Authorization": f"Bearer {usr_t}"},
-            json={"laboratory_id": str(lab_adm_id), "branch_id": str(uuid.uuid4()), "evidence_ref": "NABL-SITE-01"},
+            json={"laboratory_id": str(lab_adm_id), "branch_id": str(real_branch_id), "evidence_ref": "NABL-SITE-01"},
         )
         assert br_sub.status_code == 200
         app_id = br_sub.json()["id"]

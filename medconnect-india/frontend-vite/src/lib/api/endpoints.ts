@@ -152,6 +152,7 @@ export const endpoints = {
    * Not mounted in the production FastAPI router yet; UI must handle 404/501 gracefully.
    */
   phrSandboxPlanned: {
+    documents: (patientId: string) => `/phr/patients/${patientId}/documents`,
     timeline: (patientId: string) => `/phr/patients/${patientId}/timeline`,
     recordDetail: (patientId: string, recordId: string) =>
       `/phr/patients/${patientId}/records/${recordId}`,

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import { LogOut, Menu, X } from "lucide-react";
 import { useAuth } from "@/lib/auth/AuthContext";
@@ -17,6 +17,36 @@ export function PortalShell({ portalTitle, navGroups, children }: PortalShellPro
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const opener = trigger.current;
+    close.current?.focus();
+    const resize = () => {
+      if (window.innerWidth >= 1024) setMobileMenuOpen(false);
+    };
+    window.addEventListener("resize", resize);
+    return () => {
+      window.removeEventListener("resize", resize);
+      opener?.focus();
+    };
+  }, [mobileMenuOpen]);
+
+  function menuKey(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setMobileMenuOpen(false);
+    }
+    if (event.key !== "Tab") return;
+    const items = event.currentTarget.querySelectorAll<HTMLElement>("button:not([disabled]),a[href]");
+    const first = items[0], last = items[items.length - 1];
+    if (document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  }
 
   const handleLogout = async () => {
     await logout();
@@ -70,6 +100,7 @@ export function PortalShell({ portalTitle, navGroups, children }: PortalShellPro
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-3">
             <button
+              ref={trigger}
               type="button"
               className="rounded-lg p-2 text-aarogen-ink hover:bg-aarogen-surface-muted lg:hidden"
               onClick={() => setMobileMenuOpen((v) => !v)}
@@ -114,16 +145,17 @@ export function PortalShell({ portalTitle, navGroups, children }: PortalShellPro
         </aside>
 
         {mobileMenuOpen && (
-          <div className="fixed inset-0 z-40 flex lg:hidden" role="dialog" aria-modal="true">
+          <div className="fixed inset-0 z-40 flex lg:hidden" role="dialog" aria-modal="true"
+            aria-label={portalTitle + " navigation"} onKeyDown={menuKey}>
             <div
               className="fixed inset-0 bg-aarogen-navy/40"
               onClick={() => setMobileMenuOpen(false)}
               aria-hidden="true"
             />
             <div className="relative z-50 w-72 max-w-[80vw] overflow-y-auto bg-aarogen-surface p-5 shadow-xl">
-              <div className="mb-5 flex items-center justify-between">
-                <BrandLogo to="/" />
+              <div className="mb-5 flex flex-row-reverse items-center justify-between">
                 <button
+                  ref={close}
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
                   aria-label="Close navigation menu"
@@ -131,14 +163,15 @@ export function PortalShell({ portalTitle, navGroups, children }: PortalShellPro
                 >
                   <X className="h-5 w-5" />
                 </button>
+                <BrandLogo to="/" />
               </div>
               {navContent}
             </div>
           </div>
         )}
 
-        <main id="main-content" className="min-w-0 flex-1 space-y-6">
-          {children}
+        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 space-y-6">
+          <React.Fragment key={user?.id}>{children}</React.Fragment>
         </main>
       </div>
     </div>

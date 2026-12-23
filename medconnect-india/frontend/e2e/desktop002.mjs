@@ -38,6 +38,7 @@ async function logout(){
   await denied("dispatch",{action:{op:"current"}});
 }
 async function login(index,code=0){
+  const began=Date.now();
   const user=fixture.users[index];
   await p.locator("input[name=email]").fill(user.email);
   await p.locator("input[name=password]").fill(fixture.password);
@@ -49,6 +50,7 @@ async function login(index,code=0){
   await p.locator("input[name=code]").fill(factor);
   await p.locator("#continue").click();
   await shown("[data-role]");
+  console.log("TEST ONLY login and MFA ms",Date.now()-began);
 }
 async function choose(role,group) {
   const start=Date.now();
@@ -62,10 +64,11 @@ const {refs,pid,site,lab,stage}=fixture;
 // synthetic UI on the shared edge, including both virtual printer decisions.
 // Keep the deliberate duplicate scan inside its detection window.
 const pace = async (ms=850) => {
-  if(stage==="gateway"||stage==="intake")await new Promise(resolve=>setTimeout(resolve,ms));
+  if(["operations","changes","gateway","intake","finance","settle"].includes(stage))await new Promise(resolve=>setTimeout(resolve,ms));
 };
 const act=async(op,fields={},parent="",read="",rejected=false)=>{
   if(op!=="scanSample")await pace();
+  const began=Date.now();
   console.log("TEST ONLY native",op);
   const form=p.locator(parent+" [data-op="+op+"]").first();
   for(const [key,value] of Object.entries(fields))await form.locator('[name="'+key+'"]').fill(value);
@@ -74,17 +77,20 @@ const act=async(op,fields={},parent="",read="",rejected=false)=>{
   else if(read)await shown(group(read));
   else await p.getByText("Operation confirmed",{exact:true}).waitFor();
   await shown("#work:enabled");
+  console.log("TEST ONLY action ms",op,Date.now()-began);
 };
 const enter=async(i,role,k)=>{
   await pace(3200);
   console.log("TEST ONLY native login",role);
   await login(i,stage==="changes"||stage==="intake"?4:3);
+  const began=Date.now();
   const scope=lab+"/"+site+"/"+role;
   const btn=p.locator('[data-role="'+role+'"]');
   await btn.first().click();
   if(await p.locator("#branch").inputValue()!==scope)await p.locator("#branch").selectOption(scope);
   await shown(group(k));
-  console.log("TEST ONLY native",role);
+  console.log("TEST ONLY native",role,"dashboard ms",Date.now()-began);
+  console.log("memory");
 };
 try{
   await shown("input[name=email]");
@@ -98,16 +104,61 @@ try{
     assert.match(barcode,/^BAR-/);
     await act("collectSample",{barcode},desk);
     await act("createInvoice",{},desk);
-    await act("recordPayment",{amount:"100.50"},desk);
-    await act("booking",{},desk,"order");
-    await p.locator(group("order")).getByText("PAID",{exact:true}).waitFor();
+    if (!refs.androidFinance) {
+      await act("recordPayment",{amount:"100.50"},desk);
+      await act("booking",{},desk,"order");
+      await p.locator(group("order")).getByText("PAID",{exact:true}).waitFor();
+    }
     await logout();
-    console.log("TEST ONLY Android reservation checked in, order, collection, invoice and payment through Windows");
+    console.log("TEST ONLY Android reservation checked in, order, collection and invoice through Windows");
+  }
+  if(stage==="settle"){
+    await enter(3,"RECEPTIONIST","queue");
+    await act("financeInvoices",{query:refs.number},"","financeInvoices");
+    await act("financeRefundRequest",{amount:"10.00",reason:"TEST ONLY adjustment"});
+    await act("financeRefunds",{},"","financeRefunds");
+    await p.locator(group("financeRefunds")).getByText("REQUESTED",{exact:true}).waitFor();
+    await logout();
+    await enter(2,"BRANCH_ADMIN","invoices");
+    await act("financeRefunds",{},"","financeRefunds");
+    await act("financeRefundReview",{decision_note:"TEST ONLY matched order"});
+    await logout();
+    await enter(8,"OWNER","staff");
+    await act("financeRefunds",{},"","financeRefunds");
+    await act("financeRefundApprove",{decision_note:"TEST ONLY independent refund"});
+    await act("financeSummary",{},"","financeSummary");
+    await p.locator(group("financeSummary")).getByText("90.50",{exact:true}).waitFor();
+    await act("financeLedger",{},"","financeLedger");
+    await shown(group("financeLedger")+" tbody");
+    await act("financeSettlementImport",{batch_ref:"TEST-ONLY-BATCH",provider_tx_ref:refs.tx,settled_amount:"98.50"});
+    await act("financeSettlements",{},"","financeSettlementItems");
+    await act("financeSettlementResolve",{resolution_note:"TEST ONLY reviewed variance"});
+    await act("financeSettlements",{},"","financeSettlementItems");
+    await p.locator(group("financeSettlementItems")).getByText("RESOLVED",{exact:true}).waitFor();
+    await logout();
+  }
+  if(stage==="finance"){
+    await enter(2,"BRANCH_ADMIN","invoices");
+    await act("financeInvoices",{query:refs.number},"","financeInvoices");
+    await p.locator(group("financeInvoices")).getByText(refs.number,{exact:true}).waitFor();
+    await act("financeRefunds",{},"","financeRefunds");
+    await act("financeRefundReview",{decision_note:"TEST ONLY checked verified payment"});
+    await act("financeRefunds",{},"","financeRefunds");
+    await p.locator(group("financeRefunds")).getByText("UNDER_REVIEW",{exact:true}).waitFor();
+    assert.equal(await p.locator("[data-op=financeRefundApprove]").count(),0);
+    await act("financeLedger",{},"","financeLedger");
+    await shown(group("financeLedger")+" tbody");
+    await logout();
   }
   if(stage==="operations"){
     await enter(2,"OWNER","staff");
     for(const k of ["catalog","summary","staff"])await shown(group(k)+" tbody");
     await act("inventory",{},"","inventory");
+    await act("financeSummary",{},"","financeSummary");
+    await act("financeLedger",{},"","financeLedger");
+    await act("financeInvoices",{},"","financeInvoices");
+    assert.equal(await p.locator("[data-op=sign]").count(),0);
+    await pace(2000);
     await p.locator("#branch").selectOption(lab+"/"+site+"/BRANCH_ADMIN");
     await shown(group("invoices")+" tbody");
     await shown("[data-op=voidInvoice] button:enabled");
@@ -117,6 +168,7 @@ try{
     await logout();
 
     await enter(3,"RECEPTIONIST","queue");
+    await pace(1800);
     await p.locator("input[name=pid]").fill(pid);
     await p.locator('input[name=pid]').press("Enter");
     await shown(group("card")+" tbody");
@@ -132,8 +184,18 @@ try{
     await act("recordPayment",{amount:"100.50"},desk);
     await act("booking",{},desk,"order");
     await p.locator(group("order")).getByText("PAID",{exact:true}).waitFor();
+    await act("financeInvoices",{},"","financeInvoices");
+    await shown(group("financeInvoices")+" tbody");
+    assert.equal(await p.locator("[data-op=financeLedger],[data-op=financeRefundApprove],[data-op=sign]").count(),0);
     await denied("dispatch",{action:{op:"work",scope:lab+"/"+fixture.otherSite+"/RECEPTIONIST",offset:0}});
-    if(!await p.locator("input[name=email]").count())await logout();
+    // The signed-in Rust session is destroyed on denied scope. Force normal UI
+    // revalidation and require the login screen before changing accounts.
+    await denied("dispatch",{action:{op:"current"}});
+    if(await p.locator("#work:enabled").count())await p.locator("#work").click().catch(()=>{});
+    await shown("input[name=email]");
+    await shown("#continue:enabled");
+    assert.equal(await p.locator("[data-group]").count(),0);
+    console.log("TEST ONLY wrong branch refused and workspace cleared");
 
     await enter(4,"PHLEBOTOMIST","visits");
     await act("collectionAddress",{},"","address");
@@ -142,6 +204,7 @@ try{
     await act("visitHandoff");
     await logout();
   }
+  let printedBarcode;
   if(stage==="gateway"){
     await enter(3,"RECEPTIONIST","queue");
     const card=JSON.stringify({pid,v:1,type:"AAROGEN_PATIENT_CARD",issuer:"MedConnect India National Network"});
@@ -149,7 +212,11 @@ try{
     await act("card",{pid:card},"","card");
     await shown(group("card")+" tbody");
     await act("booking",{},refs.integrated?'[data-booking="'+refs.integrated+'"]':"","order");
-    for(const [doc,action,expected] of [["LABEL","submit","VIRTUAL"],["BARCODE","cancel","CANCELLED"],["INVOICE","submit","VIRTUAL"],["RECEIPT","submit","VIRTUAL"]]){
+    printedBarcode=(await p.locator("[data-doc=LABEL]").first().textContent()).split(" · ")[1];
+    assert.match(printedBarcode,/^BAR-[A-Z0-9]{10}$/);
+    for(const [doc,action,expected] of [["LABEL","submit","VIRTUAL"],["BARCODE","cancel","CANCELLED"],
+      ["BOOKING","submit","VIRTUAL"],["INVOICE","submit","VIRTUAL"],["RECEIPT","submit","VIRTUAL"],
+      ...(refs.androidFinance?[["REFUND","submit","VIRTUAL"]]:[])]){
       await pace();
       console.log("TEST ONLY print preview",doc);
       await shown("#work:enabled");
@@ -172,14 +239,25 @@ try{
     await act("receiveSample",{},"","",true);
     if(stage==="gateway"){
       const barcode=await p.locator("[data-sample]").first().getAttribute("data-sample");
+      assert.equal(barcode,printedBarcode);
       await pace(2500);
       await act("scanSample",{barcode:"BAR-0000000000"},"","",true);
       await act("scanSample",{barcode},"","scanned");
       await shown(group("scanned")+" tbody");
-      await act("scanSample",{barcode},"","scanned");
+      const scan=p.locator("[data-op=scanSample] input");
+      assert(await scan.evaluate(el=>document.activeElement===el && el.value===""));
+      await scan.fill(barcode);
+      await scan.press("Enter");
       await p.getByText("Duplicate scan ignored").waitFor();
+      await scan.evaluate(el=>{
+        const clipboardData=new DataTransfer();
+        clipboardData.setData("text/plain","X".repeat(600));
+        el.dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData}));
+      });
+      await p.getByText("Invalid scan. Scan again.").waitFor();
       await confirm("ingest");
       await act("gateway",{},"","incoming");
+      await p.locator("[data-device-state=CONFIGURED]").filter({hasText:"HL7-TEST-2"}).first().waitFor();
       for(const [key,label] of [["machines","SIMULATED"],["mappings","APPROVED"],["holds","SAMPLE_OR_ORDER"],["incoming","STAGED"]])
         await p.locator(group(key)).getByText(label,{exact:true}).first().waitFor();
       await act("gatewayEnter");
@@ -194,6 +272,7 @@ try{
     await p.locator(group("reviews")).getByText("REQUESTED",{exact:true}).waitFor();
     assert.equal(await p.locator(group("changes")+" tbody tr").count(),0);
     assert.equal(await p.locator(group("cases")+" tbody tr").count(),0);
+    await act("qcPolicies",{},"","policies");
     await act("workstationStatus",{},"","workstation");
     await p.locator(group("workstation")).getByText("BROWSER_WORKSTATION_REQUIRED").waitFor();
     assert.equal(await p.locator("[data-op=sign]").count(),0);

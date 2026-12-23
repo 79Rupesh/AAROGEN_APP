@@ -28,6 +28,21 @@ router = APIRouter()
 operator = Depends(TenantSecurityDependency(Permission.CREATE_ORDER))
 
 
+async def _has_invoice_branch_col(db: AsyncSession) -> bool:
+    return bool(
+        await db.scalar(
+            text(
+                """
+                SELECT EXISTS(
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'lab_invoices' AND column_name = 'branch_id'
+                )
+                """
+            )
+        )
+    )
+
+
 class IssueInvoice(BaseModel):
     order_id: UUID
     discount: Decimal = Field(default=Decimal(0), ge=0, max_digits=12, decimal_places=2)
@@ -56,13 +71,24 @@ invoice_query = """SELECT i.*, o.order_number, r.lab_mrn, l.name AS laboratory_n
 async def lab_billing(
     laboratory_id: UUID,
     ctx: TenantContext = operator,
+    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    bills = (
-        (await db.execute(text(invoice_query + " ORDER BY i.created_at DESC")))
-        .mappings()
-        .all()
-    )
+    from app.api.v1.finance import _resolve_authorized_branches
+
+    allowed = await _resolve_authorized_branches(db, user_id=user.id, laboratory_id=laboratory_id)
+    if allowed is not None:
+        bills = (
+            (await db.execute(text(invoice_query + " WHERE i.branch_id = ANY(:branches) ORDER BY i.created_at DESC"), {"branches": allowed}))
+            .mappings()
+            .all()
+        )
+    else:
+        bills = (
+            (await db.execute(text(invoice_query + " ORDER BY i.created_at DESC")))
+            .mappings()
+            .all()
+        )
     orders = (
         (
             await db.execute(
@@ -87,6 +113,8 @@ async def issue_invoice(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    from app.api.v1.finance import _resolve_authorized_branches
+
     row = (
         await db.execute(
             select(TestOrder.id, TestOrder.booked_items)
@@ -98,6 +126,21 @@ async def issue_invoice(
         raise HTTPException(404, "Order not found.")
     if not row.booked_items:
         raise HTTPException(409, "The order has no recorded booking prices.")
+
+    branch_id = None
+    has_booking = await db.scalar(text("SELECT to_regclass('booking_sandbox.bookings') IS NOT NULL"))
+    if has_booking:
+        branch_id = await db.scalar(
+            text("SELECT booking_sandbox.order_branch_id(:lab, :order)"),
+            {"lab": laboratory_id, "order": row.id},
+        )
+    allowed = await _resolve_authorized_branches(db, user_id=user.id, laboratory_id=laboratory_id)
+    if allowed is not None:
+        if branch_id is None and len(allowed) == 1:
+            branch_id = allowed[0]
+        if branch_id is None or branch_id not in allowed:
+            raise HTTPException(403, "Explicit active branch assignment required to issue invoice")
+
     existing = (
         (
             await db.execute(
@@ -117,18 +160,33 @@ async def issue_invoice(
     subtotal = sum(Decimal(item["price"]) for item in row.booked_items)
     if data.discount > subtotal:
         raise HTTPException(422, "Discount exceeds the subtotal.")
-    invoice = await db.scalar(
-        text(
-            """INSERT INTO lab_invoices(tenant_id,order_id,items,subtotal,discount,tax)
-        SELECT tenant_id,id,booked_items,:subtotal,:discount,:tax FROM test_orders WHERE id=:order RETURNING id"""
-        ),
-        {
-            "order": row.id,
-            "subtotal": subtotal,
-            "discount": data.discount,
-            "tax": data.tax,
-        },
-    )
+    if await _has_invoice_branch_col(db):
+        invoice = await db.scalar(
+            text(
+                """INSERT INTO lab_invoices(tenant_id,branch_id,order_id,items,subtotal,discount,tax)
+            SELECT tenant_id,:branch_id,id,booked_items,:subtotal,:discount,:tax FROM test_orders WHERE id=:order RETURNING id"""
+            ),
+            {
+                "order": row.id,
+                "branch_id": branch_id,
+                "subtotal": subtotal,
+                "discount": data.discount,
+                "tax": data.tax,
+            },
+        )
+    else:
+        invoice = await db.scalar(
+            text(
+                """INSERT INTO lab_invoices(tenant_id,order_id,items,subtotal,discount,tax)
+            SELECT tenant_id,id,booked_items,:subtotal,:discount,:tax FROM test_orders WHERE id=:order RETURNING id"""
+            ),
+            {
+                "order": row.id,
+                "subtotal": subtotal,
+                "discount": data.discount,
+                "tax": data.tax,
+            },
+        )
     await record_audit_event(
         db,
         "INVOICE_ISSUED",
@@ -154,17 +212,33 @@ async def record_payment(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:inv_key, 0))"),
         {"inv_key": str(invoice_id)},
     )
-    order_row = (
-        await db.execute(
-            text(
-                """SELECT o.id, i.branch_id FROM test_orders o JOIN lab_invoices i ON i.order_id=o.id
-        WHERE i.id=:invoice FOR UPDATE OF o"""
-            ),
-            {"invoice": invoice_id},
-        )
-    ).first()
+    if await _has_invoice_branch_col(db):
+        order_row = (
+            await db.execute(
+                text(
+                    """SELECT o.id, i.branch_id FROM test_orders o JOIN lab_invoices i ON i.order_id=o.id
+            WHERE i.id=:invoice FOR UPDATE OF o"""
+                ),
+                {"invoice": invoice_id},
+            )
+        ).first()
+    else:
+        order_row = (
+            await db.execute(
+                text(
+                    """SELECT o.id, NULL::uuid AS branch_id FROM test_orders o JOIN lab_invoices i ON i.order_id=o.id
+            WHERE i.id=:invoice FOR UPDATE OF o"""
+                ),
+                {"invoice": invoice_id},
+            )
+        ).first()
     if not order_row:
         raise HTTPException(404, "Invoice not found.")
+    from app.api.v1.finance import _resolve_authorized_branches
+
+    allowed = await _resolve_authorized_branches(db, user_id=user.id, laboratory_id=laboratory_id)
+    if allowed is not None and (order_row.branch_id is None or order_row.branch_id not in allowed):
+        raise HTTPException(403, "Explicit active branch assignment required to record payment")
     args = {
         "invoice": invoice_id,
         "request": data.request_id,
@@ -203,7 +277,7 @@ async def record_payment(
     from app.services.finance_service import JournalLine, post_balanced_journal
 
     amt_minor = to_minor_units(data.amount)
-    if amt_minor > 0:
+    if amt_minor > 0 and await db.scalar(text("SELECT to_regclass('public.finance_ledger_entries') IS NOT NULL")):
         await post_balanced_journal(
             db,
             tenant_id=laboratory_id,
@@ -665,13 +739,31 @@ async def cancel_invoice(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:inv_key, 0))"),
         {"inv_key": str(invoice_id)},
     )
-    if not await db.scalar(
-        text(
-            "SELECT o.id FROM test_orders o JOIN lab_invoices i ON i.order_id=o.id WHERE i.id=:id FOR UPDATE OF o"
-        ),
-        args,
-    ):
+    if await _has_invoice_branch_col(db):
+        inv_row = (
+            await db.execute(
+                text(
+                    "SELECT o.id, i.branch_id FROM test_orders o JOIN lab_invoices i ON i.order_id=o.id WHERE i.id=:id FOR UPDATE OF o"
+                ),
+                args,
+            )
+        ).first()
+    else:
+        inv_row = (
+            await db.execute(
+                text(
+                    "SELECT o.id, NULL::uuid AS branch_id FROM test_orders o JOIN lab_invoices i ON i.order_id=o.id WHERE i.id=:id FOR UPDATE OF o"
+                ),
+                args,
+            )
+        ).first()
+    if not inv_row:
         raise HTTPException(404, "Invoice not found.")
+    from app.api.v1.finance import _resolve_authorized_branches
+
+    allowed = await _resolve_authorized_branches(db, user_id=user.id, laboratory_id=laboratory_id)
+    if allowed is not None and (inv_row.branch_id is None or inv_row.branch_id not in allowed):
+        raise HTTPException(403, "Explicit active branch assignment required to cancel invoice")
     if await db.scalar(
         text("SELECT id FROM lab_payments WHERE invoice_id=:id LIMIT 1"), args
     ):

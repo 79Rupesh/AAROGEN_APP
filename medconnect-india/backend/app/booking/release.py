@@ -100,7 +100,16 @@ async def case(db,lab,site,order):
 
 
 async def check_quality(db,lab,results,user,report=None,*,trace=None):
+    from .safety import require_clear
     for row in results:
+        order=await db.scalar(text("""SELECT o.id FROM test_orders o
+            JOIN test_results r ON (r.tenant_id,r.order_id)=(o.tenant_id,o.id)
+            JOIN samples s ON (s.tenant_id,s.id,s.order_id)=(r.tenant_id,r.sample_id,r.order_id)
+            WHERE r.tenant_id=:l AND r.id=:r AND o.status<>'CANCELLED' AND s.status='RECEIVED_LAB'"""),
+            dict(l=lab,r=row["id"]))
+        if not order:
+            raise HTTPException(409,"Current order and received sample required")
+        await require_clear(db,lab,order)
         if not row["processing_site"]:
             raise HTTPException(409,"Branch-bound processing evidence required")
         reason=await evaluate(db,lab,row["processing_site"],row["id"],user,report,trace=trace)

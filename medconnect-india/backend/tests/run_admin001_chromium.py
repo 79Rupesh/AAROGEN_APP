@@ -188,7 +188,7 @@ def run_e2e() -> None:
             # Seed synthetic Admin (with TOTP MFA) and ordinary Patient in disposable DB
             seed_code = """
 import asyncio, os, sys
-from app.core.database import AsyncSessionLocal
+from app.core.database import AsyncSessionLocal, set_tenant_context
 from app.core.mfa import encrypt_totp_secret, generate_totp_secret
 from app.core.security import hash_password
 from app.models.user import User
@@ -197,6 +197,7 @@ from sqlalchemy import text
 
 async def main():
     secret = generate_totp_secret()
+    manager_secret = generate_totp_secret()
     async with AsyncSessionLocal() as db:
         async with db.begin():
             granter = User(
@@ -235,8 +236,35 @@ async def main():
                 is_active=True,
                 is_platform_admin=False,
             )
-            db.add_all([granter, admin, patient, lab, doc_applicant])
+            manager = User(
+                email="manager.e2e@example.in",
+                full_name="Limited Manager E2E",
+                password_hash=hash_password(os.environ["TEST_ONLY_MANAGER_PASSWORD"]),
+                is_active=True,
+                is_platform_admin=True,
+            )
+            db.add_all([granter, admin, patient, lab, doc_applicant, manager])
             await db.flush()
+            await db.execute(
+                text("INSERT INTO user_mfa_factors (user_id, secret_encrypted, is_enabled) "
+                     "VALUES (:uid, :sec, true)"),
+                {"uid": str(manager.id), "sec": encrypt_totp_secret(manager_secret)},
+            )
+            await db.execute(
+                text("INSERT INTO admin_role_grants (user_id, capability, granted_by, reason) "
+                     "VALUES (:u, 'USER_MANAGEMENT', :g, 'TEST ONLY limited manager')"),
+                {"u": str(manager.id), "g": str(granter.id)},
+            )
+            await set_tenant_context(db, lab.id)
+            site = await db.scalar(text(
+                "INSERT INTO branch_sandbox.laboratory_branches "
+                "(id, laboratory_id, code, display_name, status, site_evidence_ref, site_verified, revision, created_at) "
+                "VALUES (gen_random_uuid(), :lab, 'E2E1', 'TEST ONLY Site', 'INACTIVE', 'TEST ONLY', false, 1, now()) RETURNING id"
+            ), {"lab": lab.id})
+            await db.execute(text(
+                "INSERT INTO admin_branch_verifications (id,laboratory_id,branch_id,submitted_by,status,evidence_ref) "
+                "VALUES (gen_random_uuid(), :lab, :site, :applicant, 'PENDING','TEST ONLY site')"
+            ), {"lab": lab.id, "site": site, "applicant": patient.id})
             await db.execute(
                 text(
                     "INSERT INTO admin_lab_verifications (laboratory_id, submitted_by, status, evidence_ref) "
@@ -275,6 +303,7 @@ async def main():
             for cap in (
                 "PLATFORM_OVERVIEW",
                 "LAB_VERIFICATION",
+                "BRANCH_VERIFICATION",
                 "DOCTOR_VERIFICATION",
                 "USER_MANAGEMENT",
                 "FINANCE_OVERSIGHT",
@@ -292,26 +321,30 @@ async def main():
                     {"u": str(admin.id), "cap": cap, "g": str(granter.id)},
                 )
     print(f"TOTP_SECRET={secret}")
+    print(f"MANAGER_TOTP={manager_secret}")
 
 if sys.platform == "win32":
     asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop)
 else:
     asyncio.run(main())
 """
+            manager_password = secrets.token_urlsafe(24) + "aZ8!"
             seed_res = subprocess.run(
                 [sys.executable, "-c", seed_code],
                 cwd=BACKEND,
-                env=backend_env,
+                env={**backend_env, "TEST_ONLY_MANAGER_PASSWORD": manager_password},
                 capture_output=True,
                 text=True,
             )
             if seed_res.returncode != 0:
-                raise RuntimeError(f"Seed failed ({seed_res.returncode}):\nSTDOUT:\n{seed_res.stdout}\nSTDERR:\n{seed_res.stderr}")
-            totp_secret = ""
+                raise RuntimeError(f"Administrative fixture setup failed ({seed_res.returncode})")
+            totp_secret = manager_totp = ""
             for line in seed_res.stdout.splitlines():
                 if line.startswith("TOTP_SECRET="):
                     totp_secret = line.split("=", 1)[1].strip()
-            assert totp_secret, "Failed to seed TOTP secret"
+                elif line.startswith("MANAGER_TOTP="):
+                    manager_totp = line.split("=", 1)[1].strip()
+            assert totp_secret and manager_totp and manager_totp != totp_secret
 
             api_port = free_port()
             web_port = free_port()
@@ -370,7 +403,6 @@ else:
                     code = (struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1_000_000
                     return f"{code:06d}"
 
-                totp_code = totp_now(totp_secret)
                 playwright_script = folder / "admin_e2e.mjs"
                 playwright_script.write_text(
                     """
@@ -379,7 +411,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PW_PATH);
 
 const web = process.env.E2E_WEB;
-const totpCode = process.env.E2E_TOTP;
+import { createInterface } from 'node:readline/promises';
 
 const browser = await chromium.launch({ headless: true });
 try {
@@ -387,6 +419,7 @@ try {
   const anonCtx = await browser.newContext();
   const anonPage = await anonCtx.newPage();
   await anonPage.goto(`${web}/admin`, { waitUntil: 'networkidle' });
+  await anonPage.waitForURL(u => u.pathname === '/login');
   if (!anonPage.url().includes('/login')) {
     throw new Error(`Expected unauthenticated /admin redirect to /login, got ${anonPage.url()}`);
   }
@@ -409,7 +442,7 @@ try {
       throw new Error('Ordinary patient was able to view Platform Operations on /admin!');
     }
   }
-  await patCtx.close();
+  // Keep the ordinary session for a server-side negative approval check.
 
   // 3. Platform Admin login + MFA verify -> /admin, /admin/laboratories, /admin/finance, /admin/security, /admin/health
   const admCtx = await browser.newContext();
@@ -420,8 +453,14 @@ try {
   await admPage.goto(`${web}/login`, { waitUntil: 'networkidle' });
   await admPage.fill('#login-email', 'adm.e2e@example.in');
   await admPage.fill('#login-password', 'AdminPass123!');
+  const loginResponse = admPage.waitForResponse(r =>
+    r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/auth/login'));
   await admPage.click('button[type="submit"]');
-  await admPage.waitForTimeout(1000);
+  if (!(await loginResponse).ok()) throw new Error('Admin login failed');
+  const prompt = createInterface({ input: process.stdin });
+  const nextCode = prompt.question('');
+  console.log('TEST_ONLY_MFA_READY');
+  const totpCode = await nextCode;
 
   // Verify TOTP MFA on session cookie via browser context
   const cookies = await admCtx.cookies();
@@ -431,34 +470,146 @@ try {
     data: { code: totpCode },
   });
   if (mfaRes.status() !== 200) {
-    throw new Error(`Admin MFA verify failed with status ${mfaRes.status()}: ${await mfaRes.text()}`);
+    throw new Error(`Admin MFA verify failed with status ${mfaRes.status()}`);
   }
 
+  admPage.on('dialog', async dialog => {
+    if (dialog.type() === 'confirm' && dialog.message().includes('TEST ONLY')) await dialog.accept();
+    else await dialog.dismiss();
+  });
+  const reason = async (root = admPage) =>
+    root.getByLabel("Decision or audit reason").fill("TEST ONLY independent decision");
   // Verify Lab Application: Request Info -> Approve via actual UI buttons
   await admPage.goto(`${web}/admin/laboratories`, { waitUntil: 'networkidle' });
   await admPage.waitForSelector('text=E2E Pending Lab', { timeout: 10000 });
+  await reason();
   await admPage.click('button:has-text("Request Info")');
   await admPage.waitForSelector('text=Info Requested recorded.', { timeout: 10000 });
+  await reason();
   await admPage.click('button:has-text("Approve")');
   await admPage.waitForSelector('text=Approve Lab recorded.', { timeout: 10000 });
 
   // Verify Doctor Verification via UI
   await admPage.goto(`${web}/admin/doctors`, { waitUntil: 'networkidle' });
   await admPage.waitForSelector('text=Dr Applicant E2E', { timeout: 10000 });
+  await reason();
   await admPage.click('button:has-text("Verify Doctor")');
   await admPage.waitForSelector('text=Verify Doctor recorded.', { timeout: 10000 });
 
   // Verify Support Ticket Resolve via UI
   await admPage.goto(`${web}/admin/support`, { waitUntil: 'networkidle' });
   await admPage.waitForSelector('text=E2E Support Ticket', { timeout: 10000 });
+  await reason();
   await admPage.click('button:has-text("Resolve")');
   await admPage.waitForSelector('text=Resolve Ticket recorded.', { timeout: 10000 });
 
   // Verify Privacy Request Approve via UI
   await admPage.goto(`${web}/admin/privacy`, { waitUntil: 'networkidle' });
   await admPage.waitForSelector('text=E2E data export request', { timeout: 10000 });
+  await reason();
   await admPage.click('button:has-text("Approve Request")');
   await admPage.waitForSelector('text=Approve Privacy Request recorded.', { timeout: 10000 });
+
+  await admPage.goto(web+'/admin/branches');
+  await reason();
+  const application = await admPage.locator('[data-admin-row]').getAttribute('data-admin-row');
+  if (!application || !/^[a-f0-9-]{36}$/.test(application)) throw Error('Missing branch application');
+  const decisionUrl = web+'/api/v1/admin/branches/applications/'+application+'/decide';
+  const ordinaryCsrf = (await patCtx.cookies()).find(c=>c.name==='csrf_token')?.value;
+  if (!ordinaryCsrf) throw Error('Ordinary test session unavailable');
+  const forbidden = await patCtx.request.post(decisionUrl,{
+    headers: {'X-CSRF-Token':ordinaryCsrf, 'Origin': web},
+    data: {action:'APPROVED',decision_note:'TEST ONLY unauthorized decision'},
+  });
+  if (forbidden.status() !== 403) throw Error('Unauthorised branch approval returned '+forbidden.status());
+  await patCtx.close();
+  const stale = await admCtx.newPage();
+  stale.on('dialog', async dialog=>{
+    if (dialog.type()==='confirm' && dialog.message().includes('TEST ONLY')) await dialog.accept();
+    else await dialog.dismiss();
+  });
+  await stale.goto(web+'/admin/branches');
+  await reason(stale);
+  await stale.getByRole('button',{name:'Approve Branch'}).waitFor();
+  await admPage.getByRole('button',{name:'Approve Branch'}).click();
+  await admPage.getByText('Approve Branch recorded.').waitFor();
+  await admPage.getByText('APPROVED',{exact:true}).waitFor();
+  const duplicate = stale.waitForResponse(r=>r.url()===decisionUrl && r.request().method()==='POST');
+  await stale.getByRole('button',{name:'Approve Branch'}).click();
+  if ((await duplicate).status() !== 409) throw Error('Stale branch approval accepted');
+  await stale.close();
+  console.log('CHROMIUM_ADMIN001_FORBIDDEN_AND_STALE_PASS');
+  await admPage.goto(web+'/admin/users');
+  await admPage.getByPlaceholder('Search records...').fill('Patient E2E');
+  const row = name => admPage.locator('[data-admin-row]').filter({hasText:name});
+  for (const [label,notice] of [['Revoke Sessions','Revoke Sessions'],['Suspend','Suspend User'],['Reinstate','Reinstate User']]) {
+    const target = row('Patient E2E');
+    await reason(target);
+    await target.getByRole('button',{name:label,exact:true}).click();
+    await admPage.getByText(notice+' recorded.').waitFor();
+  }
+  await admPage.getByPlaceholder('Search records...').fill('');
+  const self = row('Platform Admin E2E');
+  await reason(self);
+  const selfReply = admPage.waitForResponse(r=>r.url().includes('/admin/users/') &&
+    r.url().endsWith('/status') && r.request().method()==='POST');
+  await self.getByRole('button',{name:'Suspend',exact:true}).click();
+  if ((await selfReply).status() !== 403) throw Error('Administrator self suspension accepted');
+  await admPage.goto(web+'/admin/users');
+  console.log('CHROMIUM_ADMIN001_PROTECTED_SELF_PASS');
+  for (const [name,deny] of [['Platform Admin E2E',true],['Root Provisioner',false]]) {
+    const target = row(name);
+    await reason(target);
+    await target.getByLabel('Administrative capability').selectOption('SYSTEM_HEALTH');
+    const reply = admPage.waitForResponse(r=>r.url().endsWith('/admin/grants') && r.request().method()==='POST');
+    await target.getByRole('button',{name:'Grant capability'}).click();
+    if ((await reply).status() !== (deny?403:200)) throw Error('Grant authorization mismatch');
+    if (deny) await admPage.locator('[role=alert]').first().waitFor();
+    else await admPage.getByText('Grant capability recorded.').waitFor();
+  }
+  await admPage.goto(web+'/admin/grants');
+  const grant = row('Root Provisioner').filter({hasText:'SYSTEM_HEALTH'});
+  await reason(grant);
+  await grant.getByRole('button',{name:'Revoke Grant'}).click();
+  await admPage.getByText('Revoke Capability recorded.').waitFor();
+  console.log('CHROMIUM_BRANCH_USER_GRANT_PASS');
+
+  // Independent MFA-authenticated user manager with no security grant.
+  const limitedCtx = await browser.newContext();
+  const limited = await limitedCtx.newPage();
+  limited.on('pageerror', err => pageErrors.push(err.message));
+  limited.on('dialog', async dialog => {
+    if (dialog.type() === 'confirm' && dialog.message().includes('TEST ONLY')) await dialog.accept();
+    else await dialog.dismiss();
+  });
+  await limited.goto(web+'/login', {waitUntil:'networkidle'});
+  await limited.fill('#login-email', 'manager.e2e@example.in');
+  await limited.fill('#login-password', process.env.TEST_ONLY_MANAGER_PASSWORD);
+  const limitedLogin = limited.waitForResponse(r => r.url().endsWith('/auth/login') &&
+    r.request().method() === 'POST');
+  await limited.click('button[type="submit"]');
+  if (!(await limitedLogin).ok()) throw Error('Limited manager login failed');
+  const nextManagerCode = prompt.question('');
+  console.log('TEST_ONLY_MANAGER_MFA_READY');
+  const managerCode = await nextManagerCode;
+  prompt.close();
+  const managerCsrf = (await limitedCtx.cookies()).find(c => c.name === 'csrf_token')?.value;
+  const managerMfa = await limitedCtx.request.post(web+'/api/v1/auth/mfa/verify', {
+    headers: {'X-CSRF-Token':managerCsrf}, data: {code:managerCode},
+  });
+  if (managerMfa.status() !== 200) throw Error('Limited manager MFA failed');
+  for (const [label, suffix] of [['Suspend','/status'], ['Revoke Sessions','/revoke-sessions']]) {
+    await limited.goto(web+'/admin/users');
+    const target = limited.locator('[data-admin-row]').filter({hasText:'Platform Admin E2E'});
+    await reason(target);
+    const reply = limited.waitForResponse(r => r.url().includes('/admin/users/') &&
+      r.url().endsWith(suffix) && r.request().method() === 'POST');
+    await target.getByRole('button',{name:label,exact:true}).click();
+    if ((await reply).status() !== 403) throw Error('Protected administrator operation accepted');
+    await limited.locator('[role=alert]').first().waitFor();
+  }
+  await limitedCtx.close();
+  console.log('CHROMIUM_ADMIN001_PROTECTED_PEER_PASS');
 
   // Verify Finance, Audit Log, and System Health views
   for (const [path, expected] of [
@@ -484,20 +635,96 @@ try {
                 pw_env = os.environ.copy()
                 pw_env["PW_PATH"] = str(FRONTEND_NEXT / "node_modules/playwright/index.js")
                 pw_env["E2E_WEB"] = web_origin
-                pw_env["E2E_TOTP"] = totp_code
-                subprocess.run(
-                    ["node", str(playwright_script)],
-                    cwd=FRONTEND_VITE,
-                    env=pw_env,
-                    check=True,
-                )
+                pw_env["TEST_ONLY_MANAGER_PASSWORD"] = manager_password
+                # Supply a fresh proof only after the real browser login completes.
+                with subprocess.Popen(
+                    ["node", str(playwright_script)], cwd=FRONTEND_VITE, env=pw_env,
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                ) as browser:
+                    supplied = set()
+                    factors = {"TEST_ONLY_MFA_READY": totp_secret, "TEST_ONLY_MANAGER_MFA_READY": manager_totp}
+                    for line in browser.stdout:
+                        marker = line.strip()
+                        if marker in factors and marker not in supplied:
+                            supplied.add(marker)
+                            print(totp_now(factors[marker]), file=browser.stdin, flush=True)
+                            if supplied == factors.keys():
+                                browser.stdin.close()
+                        else:
+                            print(line, end="")
+                    if browser.wait(timeout=15) or supplied != factors.keys():
+                        raise AssertionError("Chromium admin acceptance failed")
                 with psycopg.connect(**conn_info, dbname=db_name) as db_chk:
+                    assert db_chk.execute("SELECT is_active FROM users WHERE full_name='Platform Admin E2E'").fetchall()==[(True,)]
+                    def check_protected_admin(connection):
+                        assert connection.execute("""SELECT u.is_active, bool_and(NOT s.is_revoked)
+                            FROM users u JOIN user_sessions s ON s.user_id=u.id
+                            WHERE u.full_name='Platform Admin E2E' GROUP BY u.id""").fetchall() == [(True, True)]
+                        assert connection.execute("""SELECT g.capability FROM admin_role_grants g
+                            JOIN users u ON u.id=g.user_id WHERE u.full_name='Limited Manager E2E'
+                            AND g.revoked_at IS NULL""").fetchall() == [('USER_MANAGEMENT',)]
+                        assert connection.execute("""SELECT actor.full_name, a.action, a.outcome
+                            FROM admin_audit_logs a JOIN users actor ON actor.id=a.actor_id
+                            JOIN users target ON target.id::text=a.target_id
+                            WHERE target.full_name='Platform Admin E2E' AND a.target_type='USER'
+                            AND a.action IN ('ADMIN_USER_STATUS_DENIED','ADMIN_SESSION_REVOCATION_DENIED')
+                            ORDER BY actor.full_name, a.action""").fetchall() == [
+                                ('Limited Manager E2E', 'ADMIN_SESSION_REVOCATION_DENIED', 'DENIED'),
+                                ('Limited Manager E2E', 'ADMIN_USER_STATUS_DENIED', 'DENIED'),
+                                ('Platform Admin E2E', 'ADMIN_USER_STATUS_DENIED', 'DENIED'),
+                            ], "Protected administrator denials missing from audit"
+
+                    check_protected_admin(db_chk)
                     assert db_chk.execute("SELECT is_active FROM laboratories WHERE code='E2ELAB1'").fetchone()[0] is True
                     assert db_chk.execute("SELECT status FROM admin_lab_verifications LIMIT 1").fetchone()[0] == "APPROVED"
                     assert db_chk.execute("SELECT is_doctor_verified FROM users WHERE email='doc.app.e2e@example.in'").fetchone()[0] is True
                     assert db_chk.execute("SELECT status FROM admin_support_tickets LIMIT 1").fetchone()[0] == "RESOLVED"
                     assert db_chk.execute("SELECT status FROM admin_privacy_requests LIMIT 1").fetchone()[0] == "APPROVED"
+                    # Verifying the site must not implicitly activate a closed branch.
+                    assert db_chk.execute("""SELECT b.site_verified,b.status,v.status
+                        FROM branch_sandbox.laboratory_branches b JOIN admin_branch_verifications v
+                        ON v.branch_id=b.id AND v.laboratory_id=b.laboratory_id WHERE b.code='E2E1'""").fetchall() == [(True,'INACTIVE','APPROVED')]
+                    assert db_chk.execute("""SELECT u.is_active,bool_and(s.is_revoked) FROM users u
+                        JOIN user_sessions s ON s.user_id=u.id WHERE u.full_name='Patient E2E'
+                        GROUP BY u.id""").fetchall() == [(True,True)]
+                    assert db_chk.execute("""SELECT g.revoked_at IS NOT NULL AND g.revoked_by=g.granted_by
+                        FROM admin_role_grants g JOIN users u ON u.id=g.user_id
+                        WHERE u.full_name='Root Provisioner' AND g.capability='SYSTEM_HEALTH'""").fetchall()==[(True,)]
+                    assert db_chk.execute("""SELECT count(DISTINCT action) FROM admin_audit_logs WHERE action IN
+                        ('USER_SUSPENDED','USER_REINSTATED','ADMIN_USER_SESSIONS_REVOKED',
+                        'ADMIN_SELF_ESCALATION_DENIED','ADMIN_CAPABILITY_REVOKED')""").fetchone()==(5,)
+                    audit = db_chk.execute(
+                        "SELECT to_jsonb(a)::text FROM admin_audit_logs a ORDER BY a.id"
+                    ).fetchall()
                 print("CHROMIUM_ADMIN001_DB_STATE_VERIFIED=PASS")
+                # The loopback fixture owns a brand-new cluster. Restore into a second
+                # database there and check provenance, denied decisions and branch state.
+                dump = shutil.which("pg_dump", path=pg_bin)
+                restore = shutil.which("pg_restore", path=pg_bin)
+                assert dump and restore and audit
+                archive = folder / "test-only-admin.dump"
+                local = ["-h", "127.0.0.1", "-p", str(db_port), "-U", "fixture_admin"]
+                subprocess.run([dump, *local, "-Fc", "-d", db_name, "-f", str(archive)],
+                               env=env_psql, check=True, timeout=150)
+                with psycopg.connect(**conn_info, dbname="postgres", autocommit=True) as db:
+                    db.execute("CREATE DATABASE native_admin_replay TEMPLATE template0")
+                subprocess.run([restore, *local, "--single-transaction", "--exit-on-error",
+                                "-d", "native_admin_replay", str(archive)],
+                               env=env_psql, check=True, timeout=150)
+                with psycopg.connect(**conn_info, dbname="native_admin_replay") as replay:
+                    check_protected_admin(replay)
+                    assert replay.execute(
+                        "SELECT to_jsonb(a)::text FROM admin_audit_logs a ORDER BY a.id"
+                    ).fetchall() == audit
+                    assert replay.execute("""SELECT a.outcome,u.full_name FROM admin_audit_logs a
+                        JOIN users u ON u.id=a.actor_id WHERE a.action='ADMIN_SELF_ESCALATION_DENIED'
+                        """).fetchall() == [("DENIED", "Platform Admin E2E")]
+                    assert replay.execute("""SELECT b.site_verified,b.status,v.status,u.full_name
+                        FROM branch_sandbox.laboratory_branches b JOIN admin_branch_verifications v
+                        ON v.branch_id=b.id AND v.laboratory_id=b.laboratory_id
+                        JOIN users u ON u.id=v.reviewed_by WHERE b.code='E2E1'
+                        """).fetchall() == [(True,'INACTIVE','APPROVED','Platform Admin E2E')]
+                print("CHROMIUM_ADMIN001_RESTORE_PASS")
         finally:
             subprocess.run([pg_ctl, "-D", str(data), "-m", "fast", "-w", "stop"], check=True)
 

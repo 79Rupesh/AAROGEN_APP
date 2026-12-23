@@ -415,7 +415,8 @@ async def ingest_machine_result(
     laboratory_id: uuid.UUID,
     data: MachineResultIngest,
     context: TenantContext = Depends(TenantSecurityDependency(Permission.ENTER_RESULT)),
-    session: AsyncSession = Depends(get_db)
+    session: AsyncSession = Depends(get_db),
+    actor: User = Depends(get_current_user),
 ) -> TestResultResponse:
     # 1. Match barcode to active sample
     s_stmt = select(Sample).where(Sample.barcode == data.barcode.upper().strip()).with_for_update()
@@ -426,7 +427,7 @@ async def ingest_machine_result(
 
     await require_legacy_order(session, context, order_id=sample.order_id)
     order = await session.get(TestOrder, sample.order_id, with_for_update=True)
-    if not order or order.status == OrderStatus.COMPLETED:
+    if not order or order.status in (OrderStatus.CANCELLED,OrderStatus.COMPLETED):
         raise HTTPException(status_code=409, detail="Order has been closed.")
     if sample.status not in (SampleStatus.COLLECTED, SampleStatus.RECEIVED_LAB):
         raise HTTPException(status_code=409, detail="Sample must first be collected.")
@@ -437,8 +438,23 @@ async def ingest_machine_result(
     catalog = cat_res.scalar_one_or_none()
 
     from app.services.reference_intervals import match_interval
+    if not catalog or not catalog.is_active:
+        raise HTTPException(422,"An active catalogue entry is required")
     from app.core.crypto import unwrap_tenant_dek, decrypt_aes_gcm
     config = catalog.reference_ranges if catalog else {}
+    if not data.raw_value.strip() or data.raw_value.strip()!=data.raw_value:
+        raise HTTPException(422,"Exact observed value required")
+    if data.numeric_value is not None:
+        from decimal import InvalidOperation
+        try:
+            numeric=Decimal(data.raw_value)
+            if not numeric.is_finite() or numeric!=Decimal(str(data.numeric_value)):
+                raise InvalidOperation
+        except InvalidOperation:
+            raise HTTPException(422,"Numeric value must match the source") from None
+    # No cross-method inference. A scoped interval needs a known matching source.
+    if config.get("method") or (config.get("analyzer_serial") and config["analyzer_serial"]!=data.analyzer_serial):
+        raise HTTPException(409,"Approved method and source binding required for this interval")
     demographics = {}
     if config.get("strata"):
         record=await session.get(LabPatientRecord,order.lab_patient_record_id)
@@ -446,9 +462,11 @@ async def ingest_machine_result(
             enc=record.demographics_encrypted
             demographics=json.loads(decrypt_aes_gcm(enc["ciphertext"],enc["nonce"],unwrap_tenant_dek(record.wrapped_dek,laboratory_id)))
     limits = match_interval(config,demographics,order.created_at.date())
+    if config.get("strata") and not limits:
+        raise HTTPException(409,"A single approved patient-context interval is required")
     flag = ResultFlag.UNASSESSED
     if data.numeric_value is not None and any(limits.get(k) is not None for k in ("low","high","panic_low","panic_high")):
-        if limits.get("unit") and data.unit and data.unit!=limits["unit"]:
+        if not limits.get("unit") or data.unit!=limits["unit"]:
             raise HTTPException(422,"Use the configured unit for this reference interval.")
         flag = ResultFlag.NORMAL
         low = limits.get("low")
@@ -474,8 +492,10 @@ async def ingest_machine_result(
 
     new_alert = flag == ResultFlag.CRITICAL_PANIC and (not result_item or result_item.flag != flag or result_item.clinical_value != data.raw_value)
     if result_item:
-        if result_item.status == ResultStatus.PATHOLOGIST_VERIFIED:
-            raise HTTPException(status_code=409, detail="Result already verified.")
+        if result_item.status != ResultStatus.RAW_MACHINE_UNVERIFIED:
+            raise HTTPException(status_code=409, detail="Reviewed results require a separate review.")
+        if result_item.raw_machine_value is not None and not isinstance(context, AssignedBookingContext):
+            raise HTTPException(409,"An attributed correction is required before replacement.")
         result_item.entry_remark = data.remark
         result_item.applied_range = limits
         result_item.raw_machine_value = data.raw_value
@@ -499,6 +519,12 @@ async def ingest_machine_result(
         )
         session.add(result_item)
 
+    if not isinstance(context, AssignedBookingContext):
+        from app.core.crypto import wrap_tenant_dek
+        await session.flush()
+        await record_audit_event(session,"OBSERVATION_RECORDED",actor.id,laboratory_id,
+            details={"result":result_item.id,"order":order.id,"sample":sample.id,
+                     "source_encrypted":wrap_tenant_dek(data.model_dump_json().encode(),laboratory_id)})
     if new_alert:
         await session.flush()
         await record_audit_event(session,"CRITICAL_VALUE_ALERT",laboratory_id=laboratory_id,
@@ -571,6 +597,7 @@ async def pathologist_verify_results(
                 .where(
                     TestOrder.lab_patient_record_id == result_item.order.lab_patient_record_id,
                     TestResult.parameter_code == result_item.parameter_code,
+                    TestResult.unit == result_item.unit,
                     TestResult.status == ResultStatus.PATHOLOGIST_VERIFIED,
                     TestResult.id != result_item.id
                 )
@@ -585,8 +612,7 @@ async def pathologist_verify_results(
                 new_val = float(result_item.numeric_value)
                 delta_pct = ((new_val - old_val) / old_val) * 100.0
                 result_item.delta_change_percent = delta_pct
-                if abs(delta_pct) >= 50.0:
-                    result_item.delta_flag = True
+                # A numeric comparison alone is not an approved clinical alert policy.
 
         result_item.status = ResultStatus.PATHOLOGIST_VERIFIED
         result_item.verified_by_id = current_user.id
@@ -664,6 +690,11 @@ async def clear_draft(laboratory_id: uuid.UUID,result_id: uuid.UUID,data:ClearDr
     await require_legacy_order(db, ctx, order_id=result.order_id)
     if result.status!=ResultStatus.RAW_MACHINE_UNVERIFIED:
         raise HTTPException(409,"Only unreviewed drafts can be cleared.")
+    if not result.raw_machine_value or len(data.reason.strip())<3:
+        raise HTTPException(409,"An existing draft and reason are required.")
+    from app.core.crypto import wrap_tenant_dek
+    prior=wrap_tenant_dek(json.dumps(dict(value=result.raw_machine_value,unit=result.unit,
+        reason=data.reason.strip(),remark=result.entry_remark)).encode(),laboratory_id)
     result.raw_machine_value=None
     result.clinical_value="PENDING"
     result.numeric_value=None
@@ -671,7 +702,7 @@ async def clear_draft(laboratory_id: uuid.UUID,result_id: uuid.UUID,data:ClearDr
     result.applied_range=None
     result.flag=ResultFlag.UNASSESSED
     await record_audit_event(db,"RESULT_DRAFT_CLEARED",user_id=user.id,laboratory_id=laboratory_id,
-                             details={"result":str(result_id),"reason":data.reason.strip()})
+                             details={"result":str(result_id),"prior_encrypted":prior})
     await db.commit()
     return {"cleared":True}
 

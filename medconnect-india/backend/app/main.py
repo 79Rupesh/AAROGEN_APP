@@ -20,6 +20,7 @@ import time
 import uuid
 
 from app.core.config import settings
+from app.core.release_gate import require_runtime
 from app.core.logging import setup_logging, logger
 from app.api.v1.router import api_router
 
@@ -27,6 +28,7 @@ from app.api.v1.router import api_router
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifecycle management for database pooling and startup tasks."""
+    require_runtime(settings.ENVIRONMENT)
     setup_logging(log_level=settings.LOG_LEVEL, log_format=settings.LOG_FORMAT)
     logger.info("Starting %s v%s in %s mode", settings.PROJECT_NAME, settings.VERSION, settings.ENVIRONMENT)
     yield
@@ -136,14 +138,16 @@ def create_application() -> FastAPI:
     # Attach pure ASGI middleware
     app.add_middleware(SafeLoggingMiddleware)
 
-    # Mount versioned API routes
-    app.include_router(api_router, prefix=settings.API_V1_PREFIX)
+    # Do not expose protected routes through servers configured without lifespan.
+    if settings.ENVIRONMENT in {"development", "testing"}:
+        app.include_router(api_router, prefix=settings.API_V1_PREFIX)
 
     secret_paths = {
         f"{settings.API_V1_PREFIX}{path}"
         for path in (
             "/auth/register", "/auth/login", "/auth/refresh",
             "/auth/password-reset/request", "/auth/password-reset/confirm",
+            "/auth/mfa/verify", "/auth/mfa/confirm", "/auth/mfa/recovery",
             "/patients/otp/request", "/patients/otp/verify", "/patients/register", "/patients/recover",
         )
     }
@@ -168,13 +172,15 @@ def create_application() -> FastAPI:
 
     @app.get("/", tags=["Root"])
     async def root_redirect():
-        return {
+        payload = {
             "project": settings.PROJECT_NAME,
             "version": settings.VERSION,
             "status": "online",
-            "documentation": f"{settings.API_V1_PREFIX}/docs",
             "health": f"{settings.API_V1_PREFIX}/health"
         }
+        if expose_docs:
+            payload["documentation"] = f"{settings.API_V1_PREFIX}/docs"
+        return payload
 
     return app
 

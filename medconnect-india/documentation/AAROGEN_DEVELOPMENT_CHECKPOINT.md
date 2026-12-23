@@ -1,4 +1,149 @@
-# Development checkpoint · CORE-CLOSURE-001-FIX
+# Development checkpoint · PERFORMANCE-002
+
+## PERFORMANCE-002 · 23 December 2026
+
+**IN PROGRESS · TEST ONLY. Production BLOCKED.** Verified all 1,776 archived PERFORMANCE-001 inputs before edits, prior CRCs and SHA-256, old workload and interval 7. Added opt-in diagnostics under backend/tests/performance002.py. Track progress under D:/AarogenDev/hp-local/performance-002/logs and results. A completed run has a .exit marker. Check each stage stop and the request counts before advancing. Preserve failed runs.
+
+Current progress at 10:52 IST. Base, pooled and joined short tests finished. The joined test passed 25 readers once at p95 224.474 ms with a test-only 20+10 pool. Gateway batches 100, 500 and 1,000 passed. Payment duplicate reporting failed in mixed, so the signed event is now claimed transactionally. The mixed2 repeat passed with a balanced ledger, concurrent refund, booking and denial assertions. The failure profile verified pool recovery. Tier 2 stopped for RAM before seeding. Continue with isolated paired history, qualified Tier 2 retry, web and native regressions, a guarded progressive replica and the 30-minute smoke if resources allow. Capture results and export only reviewed evidence.
+
+Update at 11:16 IST. Local HTTPS browser, integration, auth, LAB-002, clinical correction, gateway, vault, static Compose and staging preflight completed with exit zero. Two live Redis tests skipped. Retain the earlier failed duplicate callback and low RAM evidence. Web, Rust, Flutter, contracts and installed Windows verification precede matched, tier2 if sufficient reserve, confirm and sustained. After sustained run worker, mixed3 and branch. See scripts/performance002_report.py and scripts/performance002_export.py for packaging. Keep production disabled.
+
+## PERFORMANCE-001 · 23 December 2026
+
+Prior milestone PARTIAL. See [handover](AAROGEN_PERFORMANCE_001_CLOSURE.md). All previous source, evidence and package archives stay separate.
+
+## QA-FINAL-001 · 22 December 2026
+
+**PARTIAL · TEST ONLY. Production and external distribution BLOCKED.** The baseline retained 13 verified RELEASE-001 packages and the original 1,722-entry archive. Reconciliation found 214 screens and panels, 16 verified with limitations, 185 partial and 13 without a mapped runtime action. Of 17 defects, four P1 and thirteen P2 have scoped corrections. No confirmed P0 in the tested cases. Keep QF14 under independent clinical review. QA covered 352 distinct API method and path combinations, isolated PostgreSQL, Chromium, the Android emulator, installed Windows, and simulated hardware. A paid appointment cannot follow the pre-check-in cancellation path. Real Redis, full protected UI coverage, physical devices, clinical approval and external provider checks remain outstanding.
+
+Use D:/AarogenDev/hp-local/qa-final-001/SHA256SUMS.txt to verify the detached source, evidence and TEST ONLY packages. Retain the RELEASE-001 artifacts, local keys, databases, both Next caches and all unrelated workspace changes. The proposed QA-FINAL-002 starts from the screen matrix and outstanding gates in AAROGEN_QA_FINAL_001_REMAINING_WORK.md. Do not enable real providers, clinical use or deployment.
+
+## RELEASE-001 · 21 December 2026
+
+**PARTIAL · TEST ONLY. Staging and production BLOCKED.** Android 0.10.6+18, desktop 0.4.8, web 0.1.0, FastAPI 0.1.0, Nest 0.1.0 and gateway 0.3.0. PostgreSQL 18.4 and Alembic 0037_clinical_acceptance.
+
+The combined synthetic rerun passed Android registration and recovery, Windows check-in and invoicing, payment recovery, browser and gateway handoff, QC escalation, signed report revision, consent and restored-data checks. The first run encountered a network error during Android doctor review. Investigate this intermittency before any pilot. The separate unavailable-backend test kept the workspace locked.
+
+Package inventory and checksums are in D:\AarogenDev\hp-local\release-001. Separate source ZIP and .sha256 sidecar in the parent. Review [closure](AAROGEN_RELEASE_001_CLOSURE.md), [current status](AAROGEN_PROJECT_CURRENT_STATUS.md) and [remaining work](AAROGEN_RELEASE_001_REMAINING_WORK.md). Resume with RELEASE-002 for independent verification and controlled staging preparation. Retain earlier artifacts, local storage junctions and historical records.
+
+## Earlier checkpoints
+
+## CLINICAL-ACCEPTANCE-001 · 21 December 2026
+
+- **Status:** `VERIFIED WITH LIMITATIONS` (**TEST ONLY · Production BLOCKED**)
+- **Alembic head:** `0037_clinical_acceptance` (single head; upgrade, downgrade through `0028_android_006`, and re-upgrade verified on disposable PostgreSQL 18.4)
+- **Native Versions Preserved:** Android `0.10.5+17`, Windows `0.4.7` (no native source changes in `CLINICAL-ACCEPTANCE-001`; artifacts preserved at `D:\AarogenDev\hp-local\artifacts\`)
+- **Governance & Clinical Safety Changes:**
+  - `backend/alembic/versions/0037_clinical_acceptance.py`: expanded `admin_privacy_requests` request types non-destructively (`DUPLICATE_IDENTITY`, `DELETION`, `GRIEVANCE`), added doctor qualification/evidence/review-due columns (`qualification_ref`, `evidence_ref`, `review_due`), and added RLS-protected `booking_sandbox.observation_history`, 3-stage `booking_sandbox.safety_review` (`OPEN` -> `ACKNOWLEDGED` -> `REVIEWED`), cross-branch `pending_safety(lab, order)` release block, and `review_totals()`.
+  - `backend/app/booking/safety.py`, `backend/app/booking/{bench,quality,release}.py`, `backend/app/api/deps.py`, `backend/app/api/doctor_access.py`, `backend/app/api/v1/{admin,clinical_004,diagnostics,doctors}.py`, `frontend-vite/src/pages/admin/AdminPortal.tsx`: enforced `review_due` expiry at authentication, locked privacy request decisions against stale/terminal re-decisions, sealed observation edits under tenant DEK, enforced cancelled order/prescription blocks across bench/PDF/QR verification, and surfaced governance counts in Admin UI.
+  - `scripts/clinical_inventory.py` -> `documentation/AAROGEN_CLINICAL_OPERATIONS.csv`: AST route inventory (`371 route declarations`).
+- **Regressions Observed (all exit `0`):** `--lab002` (`10 passed` w/ `clinical_acceptance001`, Chromium & `integration_restore.clinical_links`), `--vault002` (`98 passed`), `--auth004` (`215 passed, 46 skipped` Python, `1 passed` clinical diag, `32 passed` NestJS parity), `--backend-integration` (`68 passed, 1 skipped` [`redis-server`]), `run_staging001_acceptance.py` (`PASS`), `run_admin001_chromium.py` (`CHROMIUM_ADMIN001_E2E_PASS`), `test_security_004.py` + `test_security_001_hardening.py` (`8 passed`), `CLINICAL004` (`1 passed`), `CLINICAL005` (`3 passed`), `GATEWAY002` (`9 passed`), `ANDROID006` (`11 passed`), `frontend` (`tsc` + `lint` PASS), `frontend-vite` (`tsc`, `lint` 0 errors, `69 passed`, `build`), `apps/desktop` (`5` Vitest, `build`, `10` Rust, `clippy`), `lab-gateway` (`14 passed`), `apps/android` (`flutter analyze` `0` issues, `85 passed, 2 skipped`), `ruff --select S` (`0` errors), `staging_preflight.py --allow-testing` (`PREFLIGHT_OK`), `test_export_clean_source.py` (`3 passed`).
+- **External Blockers Retained:** Dependent/guardian mode NOT IMPLEMENTED (blocked), live external verification/ABDM/payment/ClamAV/S3/KMS providers, local `redis-server`/Docker Engine, physical hardware/devices, independent third-party security approval, legal/regulatory review, and qualified clinical/organizational sign-off remain **BLOCKED / NOT EXECUTED**.
+- **Next Milestone:** `RELEASE-001` — application packaging, release integrity, production signing readiness and distribution preparation, subject to verified mandatory release gates.
+- **CLINICAL-ACCEPTANCE-001 Documents:**
+  - [AAROGEN_CLINICAL_ACCEPTANCE_001_CLOSURE.md](./AAROGEN_CLINICAL_ACCEPTANCE_001_CLOSURE.md)
+  - [AAROGEN_CLINICAL_ACCEPTANCE_001_TEST_REPORT.md](./AAROGEN_CLINICAL_ACCEPTANCE_001_TEST_REPORT.md)
+  - [AAROGEN_CLINICAL_SAFETY_REGISTER.md](./AAROGEN_CLINICAL_SAFETY_REGISTER.md)
+  - [AAROGEN_CLINICAL_SOP_REQUIREMENTS.md](./AAROGEN_CLINICAL_SOP_REQUIREMENTS.md)
+  - [AAROGEN_PRIVACY_AND_REGULATORY_REGISTER.md](./AAROGEN_PRIVACY_AND_REGULATORY_REGISTER.md)
+  - [AAROGEN_PROFESSIONAL_APPROVAL_REGISTER.md](./AAROGEN_PROFESSIONAL_APPROVAL_REGISTER.md)
+  - [AAROGEN_CLINICAL_ACCEPTANCE_001_DEFECT_REGISTER.md](./AAROGEN_CLINICAL_ACCEPTANCE_001_DEFECT_REGISTER.md)
+  - [AAROGEN_CLINICAL_OPERATIONS.csv](./AAROGEN_CLINICAL_OPERATIONS.csv)
+
+## HARDWARE-001 · 21 December 2026
+
+**VERIFIED WITH LIMITATIONS** for synthetic software. Of 30 decisions, 11 are VERIFIED, 14 VERIFIED WITH LIMITATIONS and 5 BLOCKED. The connected Android emulator, installed Windows 0.4.7, gateway and Chromium test passed including correction and restore. Following the last rejected-sample display guard, the gateway suite passed 8/8 and the Windows and Chromium LAB-002 repeat passed 10/10. Backend integration passed 68 tests with one local redis-server skip. A rejected sample's prior staged reservation remains protected and cannot be transferred automatically.
+
+**TEST ONLY · Production BLOCKED.** No clinical configuration, provider activation, physical device operation or procurement. The [closure and 30 verdicts](AAROGEN_HARDWARE_001_CLOSURE.md), [test report](AAROGEN_HARDWARE_001_TEST_REPORT.md), [device register](AAROGEN_HARDWARE_001_COMPATIBILITY_REGISTER.md), [defects](AAROGEN_HARDWARE_001_DEFECT_REGISTER.md) and [professional approvals](AAROGEN_HARDWARE_001_PROFESSIONAL_APPROVAL_REGISTER.md) supersede older status entries for this milestone.
+
+- Database migrations advance 0034 through `0035_hardware_001` to `0036_notice_dispatch` on disposable instances only. Do not grant the notification worker direct user table access. Provision the lease checker through the restricted integration grants.
+- Current TEST ONLY Windows build is 0.4.7. Installed under `D:\AarogenDev\hp-local\na01-test-install`. Previous 0.4.6 installed files retained under `artifacts\0.4.6\installed`. Android stays at 0.10.5+17. Its temporary pinned integration driver is excluded from distribution.
+- The gateway supports four bounded TEST ONLY profiles, encrypted recovery, ordered association and technician staging. Desktop supports simulated card and barcode input and in-memory virtual printing. Signing remains limited to an approved browser workstation.
+- New artifacts use `D:\AarogenDev\hp-local\artifacts\AAROGEN-HARDWARE-001-*`. The clean source archive and its separate SHA-256 sidecar are under `D:\AarogenDev\hp-local`. Preserve all eight junctions, Webpack caches, prior build artifacts, database data, keys and backups.
+- Next milestone is **CLINICAL-ACCEPTANCE-001** for governance, operational SOP readiness, privacy review and qualified professional approval. Any physical or clinical approval remains outstanding.
+
+## Previous checkpoint · SECURITY-004
+
+## SECURITY-004 · 20 December 2026
+
+- **Status:** `VERIFIED WITH LIMITATIONS`
+- **Alembic head:** `0034_core_integrity_0034` (single head, verified against disposable PostgreSQL 18.4)
+- **Native Versions Preserved:** Android `0.10.5+17`, Windows `0.4.6` (no native source edits)
+- **Security Remediations:**
+  - `backend/app/core/security.py`: `decode_access_token` aligned with `backend-nest/src/auth/credentials.ts` to reject unexpected `iss` or `aud` claims.
+  - `backend/app/core/config.py`: `validate_production_guards()` enforces `DEBUG == False` in `production` and `staging`.
+  - `backend/app/main.py`: added `/auth/mfa/{verify,confirm,recovery}` to `sanitize_session_input_error` (`Cache-Control: no-store`) and omitted `documentation` from `GET /` in `production`.
+  - `backend/tests/test_security_004.py`: added defensive regression coverage (`8 passed` combined with `test_security_001_hardening.py`).
+- **Verification Executed (all exit `0`):**
+  - `pytest -p no:cacheprovider backend\tests\test_security_004.py backend\tests\test_security_001_hardening.py -q` -> `8 passed`
+  - `python -u backend-nest\test\run_parity.py --auth004` -> `215 passed, 46 skipped` (Python), `1 passed` (clinical diag), `32 passed` (NestJS parity)
+  - `python -u backend-nest\test\run_parity.py --backend-integration` -> `68 passed, 1 skipped` (`redis-server`)
+  - `python backend\tests\run_staging001_acceptance.py` -> `STAGING_001_WORKFLOW_PASS`, `SECURITY_PASS`, `BENCH n=30 errs=0 p50=3.28ms p95=3.66ms`, `RECOVERY_PASS`, `BACKUP_RESTORE_PASS backup_s=0.39 restore_s=2.16 ledger=4 unbalanced=0`
+  - `scripts/staging_preflight.py --allow-testing` -> `PREFLIGHT_OK: single_alembic_head=0034_core_integrity_0034 environment=testing yaml_strict=PASS`
+  - `ruff check --no-cache --select S backend\app lab-gateway\aarogen_gateway` -> `All checks passed!`
+  - `npm --prefix {backend-nest,frontend-vite,frontend,apps\desktop} audit --omit=dev` -> `found 0 vulnerabilities`
+  - `frontend-vite`: `69 passed`; `apps/desktop`: `5` Vitest, `10` Rust, `cargo clippy --offline -- -D warnings` (`0` warnings); `lab-gateway`: `6 passed`; `apps/android`: `flutter analyze --no-pub` (`0` issues), `flutter test --no-pub` (`85 passed, 2 skipped`); `test_export_clean_source.py` (`3 passed`); `8` CycloneDX `1.5` SBOMs verified; tracked-file secret scan `0` hits.
+- **Blockers / Limitations:** Docker Engine, `redis-server`, local external scanners (`bandit`, `semgrep`, `pip-audit`, `cargo-audit`, `gitleaks`, `trivy`), live external providers, physical devices/hardware, independent third-party penetration testing, and legal/clinical approvals remain **BLOCKED / NOT EXECUTED**. Production remains **BLOCKED**.
+- **Next Milestone:** `HARDWARE-001` — authorized hardware compatibility and laboratory workflow acceptance by qualified personnel.
+- **SECURITY-004 Documents:**
+  - [AAROGEN_SECURITY_004_CLOSURE.md](./AAROGEN_SECURITY_004_CLOSURE.md)
+  - [AAROGEN_SECURITY_004_VULNERABILITY_REGISTER.md](./AAROGEN_SECURITY_004_VULNERABILITY_REGISTER.md)
+  - [AAROGEN_SECURITY_004_TEST_REPORT.md](./AAROGEN_SECURITY_004_TEST_REPORT.md)
+  - [AAROGEN_SECURITY_004_THREAT_MODEL.md](./AAROGEN_SECURITY_004_THREAT_MODEL.md)
+  - [AAROGEN_SECURITY_004_INCIDENT_RESPONSE.md](./AAROGEN_SECURITY_004_INCIDENT_RESPONSE.md)
+  - [AAROGEN_SECURITY_004_INDEPENDENT_REVIEW_REGISTER.md](./AAROGEN_SECURITY_004_INDEPENDENT_REVIEW_REGISTER.md)
+
+## STAGING-001 · 20 December 2026
+
+- **Status:** `VERIFIED WITH LIMITATIONS`
+- **Alembic head:** `0034_core_integrity_0034` (single head, verified against disposable PostgreSQL 18.4)
+- **Native Versions Preserved:** Android `0.10.5+17`, Windows `0.4.6`
+- **Infrastructure & Automation Hardening:**
+  - `infrastructure/docker/docker-compose.staging.yml`: `x-logging` (`json-file`, `max-size: "10m"`, `max-file: "5"`), `restart: unless-stopped`, `deploy.resources.limits` (`postgres` 1536M / 1.5 CPUs, `redis` 256M / 0.5 CPUs), `monitoring` profile (`prometheus:v3.2.1` on `127.0.0.1:19090`, `grafana:11.5.2` on `127.0.0.1:13000`, `GF_SECURITY_ADMIN_PASSWORD` required).
+  - `.github/workflows/staging-deploy.yml`: `workflow_dispatch` with `contents: read`, `preflight-and-verify` job, and `environment: staging` approval gate.
+  - `scripts/staging_preflight.py`: strict YAML validation extended to `infrastructure/monitoring/prometheus.yml`, `infrastructure/monitoring/alerts.yml`, and `.github/workflows/staging-deploy.yml`.
+- **Verification Executed:**
+  - `scripts/staging_preflight.py --allow-testing` -> `PREFLIGHT_OK: single_alembic_head=0034_core_integrity_0034 environment=testing yaml_strict=PASS`
+  - `backend/tests/run_staging001_acceptance.py` (disposable PostgreSQL 18.4 + live Uvicorn) -> `STAGING_001_WORKFLOW_PASS`, `STAGING_001_SECURITY_PASS`, `STAGING_001_BENCH n=30 errs=0 p50_ms=4.73 p95_ms=12.89`, `STAGING_001_RECOVERY_PASS`, `STAGING_001_BACKUP_RESTORE_PASS backup_s=0.38 restore_s=1.93 ledger=4 unbalanced=0`
+  - `ruff check --no-cache --select S backend\app lab-gateway\aarogen_gateway` -> `All checks passed!`
+  - `npm --prefix frontend-vite audit --omit=dev`, `npm --prefix frontend audit --omit=dev`, `npm --prefix apps\desktop audit --omit=dev` -> `found 0 vulnerabilities`
+  - `python scripts/test_export_clean_source.py` -> `Ran 3 tests ... OK`
+- **Blockers / Limitations:** Docker Engine, Redis server, and external scanners (`bandit`, `semgrep`, `pip-audit`, `cargo-audit`, `gitleaks`, `trivy`) are not installed locally; remote cloud staging deployment remains unexecuted (`BLOCKED` pending approval); production remains `BLOCKED`.
+- **Next Milestone:** `SECURITY-004` (subject to staging readiness and actual acceptance evidence).
+- **STAGING-001 Documents:**
+  - [AAROGEN_STAGING_001_CLOSURE.md](./AAROGEN_STAGING_001_CLOSURE.md)
+  - [AAROGEN_STAGING_001_TEST_REPORT.md](./AAROGEN_STAGING_001_TEST_REPORT.md)
+  - [AAROGEN_STAGING_001_DEPLOYMENT_RUNBOOK.md](./AAROGEN_STAGING_001_DEPLOYMENT_RUNBOOK.md)
+  - [AAROGEN_STAGING_001_APPROVAL_REGISTER.md](./AAROGEN_STAGING_001_APPROVAL_REGISTER.md)
+  - [AAROGEN_STAGING_001_DEFECT_REGISTER.md](./AAROGEN_STAGING_001_DEFECT_REGISTER.md)
+
+## PROVIDER-CLOSURE-001 · 20 December 2026
+
+## PROVIDER-CLOSURE-001 · 20 December 2026
+
+**PROVIDER-CLOSURE-001 is VERIFIED WITH LIMITATIONS** (migration head `0034_core_integrity_0034`; explicit `DISABLED`/`SYNTHETIC`/`SANDBOX`/`LIVE` provider modes & startup validation, real FCM HTTP v1 OAuth2 RS256 transport + Android `FcmLifecycleCoordinator`, Twilio SMS retry/signature verification, SMTP STARTTLS/SMTPS + header-injection guard, S3 `<=300s` presigned URLs, scanner fail-closed quarantine, `PaymentProviderAdapter`, provider status dashboard, `/api/v1/metrics` provider counters, and Prometheus/Grafana config files completed and verified via deterministic mocked HTTP/unit/integration suites; live external provider acceptance, live Redis, WSL, Docker Engine, deployed Prometheus/Grafana runtime, and physical devices remain **BLOCKED / NOT EXECUTED**; Production remains **BLOCKED**).
+
+- **Regressions (all exit `0`):** `--backend-integration` (`68 passed, 1 skipped` [`redis-server`], includes `test_provider_closure_001.py` + `test_core_integrity_0034.py`), `--lab002` (`10 passed`), `--auth004` (`211 passed, 46 skipped` Python, `1 passed` clinical diagnostic, `32 passed` NestJS parity), `--vault002` (`98 passed`), `run_admin001_chromium.py` (`CHROMIUM_ADMIN001_E2E_PASS` + `DB_STATE_VERIFIED=PASS`), `run_production001_workload_and_e2e.py` (`CROSS_PLATFORM_FINANCE_E2E=PASS`, `METRICS_ENDPOINT=PASS`, `BACKUP_RESTORE=PASS`), `frontend-vite` (`tsc --noEmit`, `eslint`, `69 passed`, `vite build`), `apps/desktop` (`5` Vitest, `npm run build`, `10` Rust, `cargo clippy --offline -- -D warnings`), `apps/android` (`flutter analyze` `0` issues, `85 passed, 2 skipped`, `0.10.5+17`), `lab-gateway` (`6 passed`), `ruff --select S` (`0` errors), `staging_preflight.py --allow-testing` (`PREFLIGHT_OK`), `test_export_clean_source.py` (`3 passed`).
+- **Android Artifact (`D:\AarogenDev\hp-local\artifacts\`, TEST ONLY):** `AAROGEN-PROVIDER-CLOSURE-001-debug-TEST-ONLY.apk` (`189,404,066` bytes, SHA-256 `A6AF5178BC473B9BF491C5463AEC05E9C0A76180BB5CB9E16848D992EEC52A85`).
+- **Docs:** [Closure](AAROGEN_PROVIDER_CLOSURE_001_CLOSURE.md) · [Test Report](AAROGEN_PROVIDER_CLOSURE_001_TEST_REPORT.md) · [Approval Register](AAROGEN_PROVIDER_CLOSURE_001_APPROVAL_REGISTER.md) · [Defect Register](AAROGEN_PROVIDER_CLOSURE_001_DEFECT_REGISTER.md)
+
+## NATIVE-ACCEPTANCE-001
+
+## 20 December 2026 · local TEST ONLY
+
+The active acceptance work uses head `0034_core_integrity_0034`, Flutter `0.10.5+17` and Tauri `0.4.6`. No new migration. The 0.4.4 settlement display defect was corrected in 0.4.5. The 0.4.6 build corrected the stale display version. Preserve the previous installers for evidence.
+
+See the [verdicts](AAROGEN_NATIVE_ACCEPTANCE_001_CLOSURE.md), [tests](AAROGEN_NATIVE_ACCEPTANCE_001_TEST_REPORT.md), [workflow inventory](AAROGEN_NATIVE_ACCEPTANCE_001_WORKFLOW_MATRIX.md), [measurements](AAROGEN_NATIVE_ACCEPTANCE_001_PERFORMANCE.md), [defects](AAROGEN_NATIVE_ACCEPTANCE_001_DEFECT_REGISTER.md) and [build hashes](AAROGEN_NATIVE_ACCEPTANCE_001_ARTIFACTS.md). New evidence is appended at the end of this checkpoint.
+
+Production remains BLOCKED. Preserve both Webpack caches, all eight storage junctions and existing user databases, backups, signing material and previous binaries. No provider onboarding, administrator retry, real financial operation or clinical activation is authorized by this checkpoint.
+
+## CORE-INTEGRITY-0034 · 19 December 2026
+
+**CORE-INTEGRITY-0034 is VERIFIED WITH LIMITATIONS** (migration `0034_core_integrity_0034`; all 14 financial, administrative, and identity-scope defects remediated and verified across disposable PostgreSQL 18.4, FastAPI, NestJS parity, Chromium Admin & Finance E2E, Android `0.10.4+16`, and Windows `0.4.3`; interactive emulator/installed-EXE GUI click-through, Docker Engine, WSL, live Redis, external providers, and physical devices remain **BLOCKED / NOT EXECUTED**; Production remains **BLOCKED**).
+
+- **Regressions (all exit `0`):** `--backend-integration` (`62 passed, 1 skipped` [`redis-server`], `test_core_integrity_0034.py` + `test_core_closure_001_fix.py` + `test_tls_edge` PASS), `--lab002` (`10 passed` w/ `0034`), `--auth004` (`205 passed, 46 skipped` Python, `1 passed` clinical diagnostic, `32 passed` NestJS parity), `--vault002` (`98 passed`), `run_admin001_chromium.py` (`CHROMIUM_ADMIN001_E2E_PASS` + `DB_STATE_VERIFIED=PASS`), `run_production001_workload_and_e2e.py` (`CROSS_PLATFORM_FINANCE_E2E=PASS`, `METRICS_ENDPOINT=PASS`, `BACKUP_RESTORE=PASS`), `frontend-vite` (`tsc --noEmit`, `eslint`, `69 passed`, `vite build`), `apps/desktop` (`5` Vitest, `npm run build`, `9` Rust, `cargo clippy --offline -- -D warnings`), `apps/android` (`flutter analyze` `0` issues, `82 passed, 2 skipped`), `lab-gateway` (`6 passed`), `ruff --select S` (`0` errors), `staging_preflight.py --allow-testing` (`PREFLIGHT_OK`), `test_export_clean_source.py` (`3 passed`).
+- **Artifacts (`D:\AarogenDev\hp-local\artifacts\`, TEST ONLY):** `AAROGEN-CORE-INTEGRITY-0034-debug-TEST-ONLY.apk` (`189,401,078` bytes), `AAROGEN-CORE-INTEGRITY-0034-DESKTOP.exe` (`12,492,288` bytes), `AAROGEN-CORE-INTEGRITY-0034-DESKTOP-setup.exe` (`3,549,633` bytes).
+- **Register:** [AAROGEN_CORE_INTEGRITY_0034_DEFECT_REGISTER.md](AAROGEN_CORE_INTEGRITY_0034_DEFECT_REGISTER.md)
 
 ## CORE-CLOSURE-001-FIX · 17 December 2026
 
@@ -1146,3 +1291,50 @@ Verified on disposable PostgreSQL 18.4 (`D:\AarogenDev\hp-local\storage-001\test
 Implemented and verified FINANCE-001-FIX (Web Financial UI `PatientBillingPage.tsx` at `/patient/billing`, `LabFinancePage.tsx` at `/lab/finance`, `financeAdmin001.test.tsx`) and ADMIN-001 (`0031_admin_001.py`, `backend/app/api/admin_access.py`, `backend/app/api/v1/admin.py`, `frontend-vite/src/pages/admin/AdminPortal.tsx` at `/admin/*`, `ProtectedRoute.tsx`, `backend/tests/test_admin_001.py`).
 
 Verified on disposable PostgreSQL 18.4 (`D:\AarogenDev\hp-local\storage-001\test-databases`): `--backend-integration` 48 passed / 1 skipped (live Redis) in 35.38s, `ruff --select S` clean, `--auth004` 203 passed / 34 skipped + 1 diagnostic + 32 NestJS parity, `frontend-vite` `tsc --noEmit` + `eslint` + `tsc -b && vite build` (`5.98s`) + `financeAdmin001.test.tsx` 3 passed (prior 16 Vitest files passed `66/66`). Preserved Android `0.9.2+11` and Windows `0.3.1` verified artifacts. Clean source export `D:\AarogenDev\hp-local\AAROGEN-FINANCE-001-FIX-ADMIN-001-source.zip` (1,556 entries, 6,448,490 bytes, `testzip()` PASS, SHA-256 `1ad8de0986c4301013977362e9abae7ca016e3a4fe3d534faf2ebd1b49ac41d2`). C Drive 62.75 GiB free, D Drive 114.84 GiB free. Native Android/Desktop new `FINANCE-001` checkout screens remain PARTIAL; live providers, WSL, Docker Engine, live Redis, physical hardware, and production remain BLOCKED. Next milestone: SECURITY-002.
+
+
+### 19 Dec 2026 21:38 | NATIVE-ACCEPTANCE-001 | Entry audit on c95153b with existing uncommitted 0034 changes preserved. Recheck integration against disposable D PostgreSQL before native GUI. No external services.
+
+
+### 19 Dec 2026 21:49 | NATIVE-ACCEPTANCE-001 | Incorrect to_regproc signature caused 6 hidden skips. New to_regprocedure check passed 7/7, fails closed on current integration schema. Android stale receipt reproduced then 2/2 targeted tests passed. Unsigned TEST ONLY Windows 0.4.4 installed on D for WebView2 and browser trial. No production activation.
+
+
+### 19 Dec 2026 22:08 | NATIVE-ACCEPTANCE-001 | 62 passed + 1 live Redis skip. Synthetic finance DB restore 6 ledger entries, 1 refund, 12 audit events, 0 unbalanced. combo1 linked Android reserve, installed Tauri intake, Android pending/restart/capture/refund and Windows branch review. Missing Vite lab sandbox finance route corrected. combo2 timing race on an empty ChoiceChip finder corrected. Flutter TLS helper relative path missing on D during first suite. Credential-free debug APKs and test-signed release bundle in progress. GUI and database reruns remain open.
+
+
+### 20 Dec 2026 16:24 | NATIVE-ACCEPTANCE-001 | Local TEST ONLY. Installed 0.4.5 fixed settlement response handling. WebView2 finance, separate revocation/offline and Admin Chromium including restored audit passed. Flutter 83 passed, two live tests executed separately. Vite 69 passed after runner timeout retry. LAB-002 10 passed. combo21 registered through Android and verified one payment, refund, Windows custody, gateway, Chromium receipt. Old fixed patient name in the doctor test replaced with consent and Health ID validation. combo22 halted during Gradle. combo23 resumes using the pinned driver. AAB failed on stale dev-only registrant with --no-pub. Rebuild using release tooling. Production BLOCKED.
+
+
+### 20 Dec 2026 16:33 | NATIVE-ACCEPTANCE-001 | 16:33 resumption. combo23 used existing TEST ONLY stage 8FD4129A... dated 13:10 with corrected doctor identity selection. Android 4/4, Windows intake and pending checkout observed. All four archive APKs and both versions of EXE and NSIS rehashed against ARTIFACTS. The registered patient is now linked across clients. Continue from the last confirmed exit marker in the private log directory. No changes to clinical configuration.
+
+
+### 20 Dec 2026 16:41 | NATIVE-ACCEPTANCE-001 | combo23 registered with Android OTP through corrected V2, revoked consent denial and net 9050 / independent actors SQL checks. Final UI test picked the first receipt after a second paid booking and failed. Scoped to original order and completed status in integration_booking_test.dart. combo24 stage SHA-256 077CFF68395A09042DFFAECEDD7275174DA7EBC8DCB71A7BCB7699060535A730. After combo24 check na01-phr24.log. All six report files exist. Pending fresh launch trials, release AAB verification and clean source export.
+
+
+### 20 Dec 2026 16:51 | NATIVE-ACCEPTANCE-001 | adm24 passed (ordinary patient 403, stale second tab 409, protected self 403, DB state, audit restore). combo24 hit a missing Health ID result during recovery. A bounded UI wait now checks completion without resending OTP. combo25 in progress. Check private logs na01-combo25, phr25, measure25 for exit evidence. Build AAB using flutter pub get --offline --enforce-lockfile followed by flutter build appbundle --release with AAROGEN_PACKAGING_TEST=1, without --no-pub. Verify signer and scripts/Native001Bundle.java before recording build. Still TEST ONLY.
+
+
+### 20 Dec 2026 17:01 | NATIVE-ACCEPTANCE-001 | PASS combo25 exit 0. 4 emulator account tests, both opt-in Flutter tests, one linked case passed in 461.48 s. OTP to same patient, Windows 0.4.5, Android double tap and restart, independent refund, signed gateway, QC, browser V1/V2, Android revoked access and selected receipt net 9050, SQL join, restored content, ACL, RLS and Ed25519 signatures. Current test package 077CFF68... for stage. Next check phr25, measure25, bundle25 logs on D. Production BLOCKED.
+
+
+### 20 Dec 2026 17:08 | NATIVE-ACCEPTANCE-001 | PHR25 verified Android system picker, synthetic upload/download, ownership checks, consent, expired session recovery, lost-response recovery, encrypted backup and doctor key rotation refusal. Restart pending at this checkpoint. Queued after successful PHR are measure25 (universal guard and loopback welcome trials) and bundle25 (Flutter analyze, release-aware TEST ONLY AAB). Source exclusion 3 tests and measurement helper 4 passed. Finalize docs and export only after examining those results.
+
+### 20 Dec 2026 17:55 | NATIVE-ACCEPTANCE-001
+
+TEST ONLY. phr25 passed including encrypted import after restart. measure25 completed with two universal cold-start timeouts and nine successful debug welcome launches. bundle25 validated the test-signed AAB and three ABIs. six45b exercised all six workspaces on the installed 0.4.5 client. adm26 revealed missing protected-account denial audit records. Fixed the three denials and verified identities and state before and after pg_restore in adm27. reg27 passed 62 with one missing Redis skip. fault28 confirmed a failed Android payment with no posting, then pending and capture reply loss. The test missed Cancel after reaching the reconciled receipt. A separate driver rebuild is under way for fault29 on the dedicated emulator. Retain the unconfigured universal APK on D. No production or provider activation.
+
+### 20 Dec 2026 18:02 | NATIVE-ACCEPTANCE-001
+
+TEST ONLY. fault29 passed on a new seeded patient in 296.12 s. A failed attempt posted nothing. A separate pending order survived restart. One real verification response was discarded by the test client after the server committed. Retry showed a single payment. Refund draft dismissal, request, review, independent approval, reports, restored balances, failed and partially refunded orders verified. Universal TEST ONLY APK restored and matched on API 30 before emulator shutdown. Next check na01-idle30.log and finalize the source ZIP.
+
+### 20 Dec 2026 18:24 | NATIVE-ACCEPTANCE-001
+
+Installed Windows 0.4.6 is the current TEST ONLY build. NSIS current-user upgrade exited 0. Verified the installed badge, manifest versions and 13 retained file hashes. The 0.4.5 installed pair is safely copied beside the original archives. First idle observation timed out. An instrumented retry verified zero input, sign-in at 300.047 s, cleared state and server revocation. 0.4.6 role transition and finance tests passed. fin46 confirmed separate refund actors, settlement resolution and balanced journals. Detailed six46 GUI retest is next. Production remains BLOCKED.
+
+### 20 Dec 2026 18:27 | NATIVE-ACCEPTANCE-001
+
+six46 passed the installed 0.4.6 operations and change workflows for all six roles and the independent browser V1/V2 checks. 1 passed, 9 deselected in 161.27 s. The 27 verdicts comprise 12 VERIFIED WITH LIMITATIONS, 12 PARTIAL, 1 NOT EXECUTED and 2 BLOCKED. The static screen inventory has 211 entries. Remaining gaps include individual UI actions, transport failure cases, repeat idle behavior, clinical configuration, actual ARM devices, live Redis and provider and release approvals. TEST ONLY. Production remains BLOCKED. No change to the migration head or to the eight storage junctions. Preserve both Webpack caches.
+
+### 20 Dec 2026 18:28 | NATIVE-ACCEPTANCE-001
+
+Source export verified at `D:\AarogenDev\hp-local\AAROGEN-NATIVE-ACCEPTANCE-001-source.zip` and `.zip.sha256`. 1,651 entries, 6,690,871 bytes, SHA-256 `6EACA949B69073F1A5875EF9A291D0AB82369D8A8A8F62A01362B08A63F98C7A`. All three export exclusion tests, exporter, CRC, source safety and high-confidence secret pattern checks, six report comparisons, 19 representative source/checkpoint comparisons and sidecar re-read passed with exit 0. This digest entry is intentionally outside the archive. Free space at export was 57.34 GiB on C and 98.36 GiB on D. Overall PARTIAL. Production BLOCKED. See the six reports linked at the top.

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.core.database import AsyncSessionLocal
 from session_helpers import issue_test_token
@@ -92,9 +92,20 @@ async def test_doctor_me_laboratories_and_notifications(client: AsyncClient):
 
     from session_helpers import activate_test_factor
     await activate_test_factor(client, headers, "DocPass123!")
+    # Enrollment and MFA do not constitute independent clinical verification.
+    # AUTH-004 also exercises this test on the historical pre-admin schema.
+    async with AsyncSessionLocal() as db:
+        review_required = await db.scalar(text(
+            "SELECT to_regclass('public.admin_doctor_verifications') IS NOT NULL"))
+    if review_required:
+        for endpoint in ("me", "laboratories", "notifications"):
+            assert (await client.get("/api/v1/doctors/" + endpoint, headers=headers)).status_code == 403
+        await _review_enrolled_doctor(client, user.id, headers)
     me_res = await client.get("/api/v1/doctors/me", headers=headers)
     assert me_res.status_code == 200
     assert me_res.json()["is_doctor"] is True
+    if review_required:
+        assert me_res.json()["is_doctor_verified"] is True
 
     labs_res = await client.get("/api/v1/doctors/laboratories", headers=headers)
     assert labs_res.status_code == 200
@@ -103,6 +114,41 @@ async def test_doctor_me_laboratories_and_notifications(client: AsyncClient):
     notif_res = await client.get("/api/v1/doctors/notifications", headers=headers)
     assert notif_res.status_code == 200
     assert isinstance(notif_res.json(), list)
+
+
+async def _review_enrolled_doctor(client, doctor_id, applicant):
+    """TEST ONLY. Use the real MFA-protected application and decision endpoints."""
+    from app.core.config import settings
+    from session_helpers import activate_test_factor
+    assert settings.ENVIRONMENT == "testing"
+    password = uuid.uuid4().hex + "Qa!"
+    async with AsyncSessionLocal() as db, db.begin():
+        grantor, reviewer = [
+            User(email=f"{uuid.uuid4().hex}@example.com", is_platform_admin=True,
+                 full_name="TEST ONLY " + role, password_hash=hash_password(password))
+            for role in ("grantor", "independent reviewer")
+        ]
+        db.add_all([grantor, reviewer])
+        await db.flush()
+        reviewer_id = reviewer.id
+        await db.execute(text("""
+            INSERT INTO admin_role_grants (user_id, capability, granted_by, reason)
+            VALUES (:reviewer, 'DOCTOR_VERIFICATION', :grantor, 'TEST ONLY independent review')
+        """), {"reviewer": reviewer_id, "grantor": grantor.id})
+    auth = {"Authorization": "Bearer " + await issue_test_token(str(reviewer_id))}
+    await activate_test_factor(client, auth, password)
+    route = "/api/v1/admin/doctors/applications"
+    submitted = await client.post(route, headers=applicant, json={
+        "doctor_user_id": str(doctor_id), "nmc_registration_ref": "TEST ONLY registration",
+        "qualification_ref": "TEST ONLY qualification", "evidence_ref": "TEST ONLY evidence",
+    })
+    assert submitted.status_code == 200
+    decision = route + "/" + submitted.json()["id"] + "/decide"
+    body = {"action": "VERIFIED", "decision_note": "TEST ONLY independent review",
+            "review_due": (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()}
+    assert (await client.post(decision, headers=applicant, json=body)).status_code == 403
+    approved = await client.post(decision, headers=auth, json=body)
+    assert approved.status_code == 200 and approved.json()["status"] == "VERIFIED"
 
 
 @pytest.mark.asyncio

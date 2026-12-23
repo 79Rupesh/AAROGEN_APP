@@ -1,6 +1,6 @@
 [package]
 name = "aarogen-desktop"
-version = "0.4.2"
+version = "0.4.8"
 edition = "2021"
 publish = false
 description = "AAROGEN laboratory workspace - isolated development"

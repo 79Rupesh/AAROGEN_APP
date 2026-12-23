@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from datetime import date
 import pytest
@@ -95,6 +96,25 @@ async def test_inventory_and_consent_workflows(client: AsyncClient):
     )
     assert consume_res.status_code == 200
     assert consume_res.json()["remaining_lot_stock"] == 85.0
+
+    # Two independent transactions must never spend the same lot twice.
+    attempts = await asyncio.gather(*(
+        client.post(
+            f"/api/v1/laboratories/{lab_a_id}/reagents/consume",
+            headers=technician_headers,
+            json={"reagent_item_id": reagent_id, "lot_id": lot_id, "quantity_used": 80.0},
+        )
+        for _ in range(2)
+    ))
+    assert sorted(response.status_code for response in attempts) == [200, 400]
+    for response in attempts:
+        if response.status_code == 200:
+            assert response.json()["remaining_lot_stock"] == 5.0
+        else:
+            assert response.json()["detail"] == "Insufficient stock in this lot"
+    stock = await client.get(f"/api/v1/laboratories/{lab_a_id}/reagents", headers=administrator_headers)
+    assert stock.status_code == 200
+    assert [i["current_stock"] for i in stock.json() if i["catalog_number"] == "SYS-CELLPACK-01"] == [5.0]
 
     # 5. Create Cross-Laboratory Consent Grant
     consent_res = await client.post(

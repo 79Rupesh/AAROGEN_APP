@@ -800,8 +800,14 @@ async def workflow(lab: UUID, site: UUID, booking: UUID, user: Actor, db: DB):
         AND status IN ('FINAL','AMENDED') AND signer_user_id IS NOT NULL ORDER BY version""",
         order=row["order_id"],
     )
+    refunds = []
+    if bill and bill["branch_id"]==site and await allowed(db,site,"PAY"):
+        refunds = await rows(db,"""SELECT id FROM finance_refund_requests
+            WHERE tenant_id=:lab AND branch_id=:site AND invoice_id=:invoice AND status='COMPLETED'
+            ORDER BY created_at DESC LIMIT 100""",lab=lab,site=site,invoice=bill["id"])
     return {
         "order_id": row["order_id"],
+        "refund_ids": [r["id"] for r in refunds],
         "payment_status": (
             "UNBILLED"
             if not bill
@@ -997,6 +1003,7 @@ def create_app():
     from .mobile import router as mobile_router
     from .corrections import router as correction_router
     from .bench import router as bench_router
+    from .safety import router as safety_router
     from .quality import router as quality_router
     from .release import router as release_router
     from .home import router as home_router
@@ -1027,6 +1034,7 @@ def create_app():
     app.include_router(print_router, prefix="/api/v1")
     app.include_router(gateway_router, prefix="/api/v1")
     app.include_router(bench_router, prefix="/api/v1")
+    app.include_router(safety_router, prefix="/api/v1")
     app.include_router(mobile_router, prefix="/api/v1")
     app.include_router(correction_router, prefix="/api/v1")
     app.include_router(quality_router, prefix="/api/v1")
@@ -1056,21 +1064,9 @@ def create_app():
     app.get("/api/v1/patients/card")(patients.get_patient_digital_card)
     @app.get("/api/v1/patients/me/reports")
     async def patient_history(user: Actor, db: DB):
+        from .versioning import patient_history_items
         history = await patients.list_patient_reports(user, db)
-        items = []
-        for report in history:
-            await set_tenant_context(db, report.tenant_id)
-            metadata = await one(db, """SELECT d.version,d.content_sha256,b.display_name AS branch_name,
-                u.full_name AS pathologist_name FROM diagnostic_reports d JOIN test_orders o ON o.id=d.order_id
-                LEFT JOIN branch_sandbox.branch_record_origins g ON (g.laboratory_id,g.record_id)=(d.tenant_id,o.id)
-                    AND g.record_type='ORDER' AND g.attribution_state='ASSIGNED'
-                LEFT JOIN branch_sandbox.laboratory_branches b ON (b.laboratory_id,b.id)=(g.laboratory_id,g.origin_branch_id)
-                LEFT JOIN users u ON u.id=d.signer_user_id WHERE d.id=:report AND d.tenant_id=:lab""",
-                report=report.report_id,lab=report.tenant_id)
-            from .versioning import visibility
-            view = await visibility(db,report.tenant_id,report.order_id,report.report_id)
-            items.append({**report.model_dump(), **(metadata or {}), **view})
-        return items
+        return await patient_history_items(db, history)
 
     @app.get(
         "/api/v1/patients/reports/{report_id}/encrypted",

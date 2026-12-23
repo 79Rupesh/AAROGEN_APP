@@ -88,9 +88,9 @@ export function PatientLabReportsPage() {
         )}
       </Card>
 
-      {activeVaultDoc && user?.id && (
+      {activeVaultDoc && user?.global_patient_id && (
         <SecureDocumentViewerModal
-          patientId={user.id}
+          patientId={user.global_patient_id}
           documentId={activeVaultDoc.report_id || activeVaultDoc.id || ""}
           title={
             activeVaultDoc.test_title ||

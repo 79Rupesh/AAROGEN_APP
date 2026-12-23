@@ -4,6 +4,7 @@ import {createRoot} from 'react-dom/client'
 import {Bell, Building2, ChevronRight, ClipboardList, Globe2, LogOut, Menu, RefreshCw, Search, Settings, ShieldCheck, UserRound} from 'lucide-react'
 import {type Data,type Row,type Language,type Identity,type Preferences,type Page,endSession,matching,message,selected,send} from './services'
 import {label} from './localization'
+import packageInfo from '../package.json'
 import './style.css'
 
 const logo=new URL('../logo.png',import.meta.url).href
@@ -32,7 +33,10 @@ function App(){
   const name=(key:string)=>label(key,language)
   const site=user && selected(user,scope)
 
+  // Keep only the current screen's request IDs until the server acknowledges the write.
+  const attempts=useRef(new Map<string,string>())
   function empty(){
+    attempts.current.clear()
     setData({});setSearch('');setCategory('');setOffset(0);setCount(undefined)
     setPage('work');setNote('');setScope('');setUser(undefined);setMode('login')
   }
@@ -93,7 +97,7 @@ function App(){
 
   async function load(valid:()=>boolean,next:Page,key:string,start=0,filter=''){
     setData({});setSearch('');setOffset(start);setCategory(filter);setPage(next)
-    if(key!==scope){setCount(undefined);setScope(key)}
+    if(key!==scope){attempts.current.clear();setCount(undefined);setScope(key)}
     if(next==='settings'){
       const current=await send<Identity>('current')
       if(!valid())return
@@ -111,7 +115,7 @@ function App(){
   const brand=<img src={logo} alt="AAROGEN" />
   const signout=<button className="plain" id="logout" onClick={()=>void logout()}><LogOut size={17}/>{t('Sign out','लॉगआउट')}</button>
   const changeLanguage=<button className="plain" onClick={()=>setLanguage(hi?'en':'hi')}><Globe2 size={17}/>{hi?'English':'हिन्दी'}</button>
-  const badge=<span className="badge">TEST ONLY · 0.4.1</span>
+  const badge=<span className="badge">TEST ONLY · {packageInfo.version}</span>
 
   if(!user){
     const title={login:t('Sign in','लॉगिन'),verify:t('Verify access','प्रवेश सत्यापित करें'),recovery:t('Request recovery','रिकवरी अनुरोध'),reset:t('Reset password','पासवर्ड बदलें')}[mode]
@@ -156,7 +160,7 @@ function App(){
 
   function grid(key:string,rows:Row[]){
     const filtered=matching(rows,search)
-    const columns=[...new Set(rows.flatMap(row=>Object.keys(row)))].filter(field=>field!=='id')
+    const columns=[...new Set(rows.flatMap(row=>Object.keys(row)))].filter(field=>field!=='id' && field!=='payment_orders')
     const actions=['queue','cases','items'].includes(key)
     const open=(row:Row)=>run(async valid=>{
       if(key==='items'){
@@ -229,10 +233,13 @@ function App(){
             if(op==='card'||op==='scanSample') setData(prev=>({...prev,scanned:[],card:[]}))
             if(op==='booking'||op==='gateway') setData(prev=>({...prev,subject:[],printJob:[],printStatus:[],incoming:[],machines:[],mappings:[],holds:[]}))
             if(op==='printAllowlist')setData(prev=>({...prev,printStatus:[]}))
-            const result=await send<Data>(op,{scope,...args})
+            const retryable=['recordPayment','financeRefundRequest','correctionCreate','voidInvoice'].includes(op)
+            const intent=retryable?JSON.stringify([scope,op,args]):''
+            if(retryable&&!attempts.current.has(intent))attempts.current.set(intent,crypto.randomUUID())
+            const result=await send<Data>(op,{scope,...args,...(retryable?{request_id:attempts.current.get(intent)}:{})})
             if(!valid())return
             if(read){setData(prev=>({...prev,...result}));setSearch('')}
-            else {await load(valid,'work',scope,offset);if(valid())setNote(t('Operation confirmed','कार्य सफल'))}
+            else {attempts.current.delete(intent);await load(valid,'work',scope,offset);if(valid())setNote(t('Operation confirmed','कार्य सफल'))}
           })}/>}
           {page==='settings'&&<section className="panel">
             <h3>{user.name}</h3><p>{user.email} · {site.branch} · {site.name}</p>
@@ -264,7 +271,7 @@ function App(){
             {['booking','operations','appointments','consent','documents','reminders'].map(k=><option key={k} value={k}>{name(k)}</option>)}
           </select>}
           {data.catalogUnavailable&&<p>{t('Catalog unavailable for this branch.','शाखा की जाँच सूची उपलब्ध नहीं है।')}</p>}
-          {Object.entries(data).map(([k,v])=>Array.isArray(v)&&!['printJob','subject','receipts'].includes(k)?grid(k,v):null)}
+          {Object.entries(data).map(([k,v])=>Array.isArray(v)&&!['printJob','subject','receipts','refundProofs'].includes(k)?grid(k,v):null)}
           {(page==='inbox'||Array.isArray(data.queue))&&<div className="inline">
             <button disabled={busy||!offset} onClick={()=>void go(page,scope,offset-step,category)}>{t('Previous','पिछला')}</button>
             <button disabled={busy||!(page==='inbox'?Number(data.total)>offset+step:Array.isArray(data.queue)&&data.queue.length===step)} onClick={()=>void go(page,scope,offset+step,category)}>{t('Next','अगला')}</button>

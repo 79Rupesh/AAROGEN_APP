@@ -273,16 +273,16 @@ export default function RegisterPage() {
                 Create your Patient account instantly with email &amp; password (recommended in local mode without a live SMS gateway). Your Permanent Health ID is issued automatically in the Patient Portal.
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#172B36] mb-1">Full Name *</label>
-                <input type="text" required value={fullName} onChange={(e) => setFullName(e.target.value)} className="w-full px-3.5 py-2.5 bg-[#F3F8FA] border border-slate-300 rounded-xl text-sm" placeholder="Rahul Kumar Sharma" />
+                <label htmlFor="patient-name" className="block text-xs font-semibold text-[#172B36] mb-1">Full Name *</label>
+                <input id="patient-name" autoComplete="name" type="text" required value={fullName} onChange={(e) => setFullName(e.target.value)} className="w-full px-3.5 py-2.5 bg-[#F3F8FA] border border-slate-300 rounded-xl text-sm" placeholder="Rahul Kumar Sharma" />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#172B36] mb-1">Email Address *</label>
-                <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="w-full px-3.5 py-2.5 bg-[#F3F8FA] border border-slate-300 rounded-xl text-sm" placeholder="patient@example.com" />
+                <label htmlFor="patient-email" className="block text-xs font-semibold text-[#172B36] mb-1">Email Address *</label>
+                <input id="patient-email" autoComplete="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="w-full px-3.5 py-2.5 bg-[#F3F8FA] border border-slate-300 rounded-xl text-sm" placeholder="patient@example.com" />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#172B36] mb-1">Password (min 8 chars) *</label>
-                <input type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} className="w-full px-3.5 py-2.5 bg-[#F3F8FA] border border-slate-300 rounded-xl text-sm" placeholder="Minimum 8 characters" />
+                <label htmlFor="patient-password" className="block text-xs font-semibold text-[#172B36] mb-1">Password (min 8 chars) *</label>
+                <input id="patient-password" autoComplete="new-password" type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} className="w-full px-3.5 py-2.5 bg-[#F3F8FA] border border-slate-300 rounded-xl text-sm" placeholder="Minimum 8 characters" />
               </div>
               <button type="submit" disabled={isSubmitting} className="w-full py-3 px-4 bg-[#087E8B] hover:bg-[#0B5F70] text-white font-semibold text-sm rounded-xl">
                 {isSubmitting ? "Creating Account..." : "Create Patient Account"}
@@ -364,10 +364,13 @@ export default function RegisterPage() {
           )}
 
           <div className="pt-2 border-t border-slate-100">
-            <p className="text-xs text-slate-500 mb-3">Optional Portal Login Credentials:</p>
+            <p className="text-xs text-slate-600 mb-3">Optional portal login</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
+                <label htmlFor="patient-portal-email" className="block text-xs font-semibold text-slate-700 mb-1">Portal email</label>
                 <input
+                  id="patient-portal-email"
+                  autoComplete="email"
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -377,7 +380,10 @@ export default function RegisterPage() {
                 />
               </div>
               <div>
+                <label htmlFor="patient-portal-password" className="block text-xs font-semibold text-slate-700 mb-1">Portal password</label>
                 <input
+                  id="patient-portal-password"
+                  autoComplete="new-password"
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}

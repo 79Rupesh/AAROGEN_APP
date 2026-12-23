@@ -40,6 +40,7 @@ class _PatientDashboardState extends State<PatientDashboard>
     ('Profile', Icons.person_outline),
   ];
   late final patient = PatientRepository(widget.session);
+  late final finance = FinanceRepository(widget.session.service.api, '', session: widget.session);
   late final booking = BookingRepository(patient);
   late final vault = PatientVault(patient);
   int _tab = 0, _revision = 0, _bookingMode = 0;
@@ -144,11 +145,11 @@ class _PatientDashboardState extends State<PatientDashboard>
           (_, 'Account security') => [_security(context)],
           (_, 'Historical documents') => [DocumentsScreen(patient)],
           (_, 'Billing & Receipts') => [
-            PatientFinanceView(
-              repository: FinanceRepository(
-                widget.session.service.api,
-                '',
-                session: widget.session,
+            SizedBox(
+              height: MediaQuery.sizeOf(context).height * 0.65,
+              child: PatientFinanceView(
+                key: ValueKey(widget.session.interactionEpoch),
+                repository: finance,
               ),
             ),
           ],

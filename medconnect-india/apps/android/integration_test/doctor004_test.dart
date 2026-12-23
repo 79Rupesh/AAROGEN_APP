@@ -96,8 +96,13 @@ void main() {
       if (const bool.fromEnvironment('AAROGEN_ANDROID005_LIVE')) {
         // The dashboard already contains an "Authorized patients" count.
         // Wait for the authorized patient list to finish its own request.
-        await waitForView(tester, find.text('Patient 0'));
-        final row = find.text('Patient 0').first;
+        final authorized = (await repo.patients()).singleWhere(
+          (p) => p['consent_id'] == v('consent'),
+        );
+        expect(authorized['permanent_patient_id'], v('health'));
+        final row = find.text(field<String>(authorized, 'full_name'));
+        await waitForView(tester, row);
+        expect(row, findsOneWidget);
         await tester.ensureVisible(row);
         await tester.tap(row);
         await waitForView(tester, find.text('Consultations'));

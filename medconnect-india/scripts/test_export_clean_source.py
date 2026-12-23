@@ -8,6 +8,39 @@ from export_clean_source import export_source, permitted
 
 
 class CleanSource(unittest.TestCase):
+    def test_performance002_is_exactly_one_reviewed_digest(self):
+        name = Path("documentation/AAROGEN_PERFORMANCE_002_BENCHMARKS.csv")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "medconnect-india"
+            (root / name).parent.mkdir(parents=True)
+            data = (Path(__file__).resolve().parents[1] / name).read_bytes()
+            (root / name).write_bytes(data)
+            self.assertEqual(export_source(root, root.parent / "aggregate.zip"), (1, 1))
+            (root / name).write_bytes(data + b"unreviewed,1\n")
+            self.assertEqual(export_source(root, root.parent / "tampered.zip"), (0, 0))
+            self.assertFalse(permitted(Path("private") / name))
+
+    def test_aggregate_benchmark_file_is_also_digest_pinned(self):
+        name = Path("documentation/AAROGEN_PERFORMANCE_001_BENCHMARKS.csv")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "medconnect-india"
+            (root / name).parent.mkdir(parents=True)
+            (root / name).write_bytes((Path(__file__).resolve().parents[1] / name).read_bytes())
+            self.assertEqual(export_source(root, root.parent / "verified.zip"), (1, 1))
+            (root / name).write_text("metric,n\nchanged,123\n", encoding="utf8")
+            self.assertEqual(export_source(root, root.parent / "changed.zip"), (0, 0))
+            self.assertFalse(permitted(Path("extra") / name))
+
+    def test_only_reviewed_matrix_can_be_exported(self):
+        name = Path("documentation/AAROGEN_QA_FINAL_001_ACCEPTANCE_MATRIX.csv")
+        self.assertFalse(permitted(Path("unrelated") / name))
+        self.assertFalse(permitted(name.with_name("private.csv")))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "medconnect-india"
+            (root / name).parent.mkdir(parents=True)
+            (root / name).write_text("unreviewed,contents", encoding="utf8")
+            self.assertEqual(export_source(root, root.parent / "test.zip"), (0, 0))
+
     def test_desktop_sources(self):
         self.assertTrue(permitted(Path("lab-gateway/requirements-gateway002.lock")))
         self.assertTrue(permitted(Path("lab-gateway/aarogen_gateway/simulator.py")))

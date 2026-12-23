@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { ProtectedRoute } from "@/components/layout/ProtectedRoute";
@@ -5,10 +6,20 @@ import { AuthProvider } from "@/lib/auth/AuthContext";
 import { HomePage } from "@/pages/HomePage";
 import { LoginPage } from "@/pages/LoginPage";
 import { RegisterPage } from "@/pages/RegisterPage";
-import { PatientPortal } from "@/pages/patient/PatientPortal";
-import { DoctorPortal } from "@/pages/doctor/DoctorPortal";
-import { LabPortal } from "@/pages/lab/LabPortal";
-import { AdminPortal } from "@/pages/admin/AdminPortal";
+
+// Keep portal imports behind the existing role guards.
+const PatientPortal = lazy(() =>
+  import("@/pages/patient/PatientPortal").then((module) => ({ default: module.PatientPortal })),
+);
+const DoctorPortal = lazy(() =>
+  import("@/pages/doctor/DoctorPortal").then((module) => ({ default: module.DoctorPortal })),
+);
+const LabPortal = lazy(() =>
+  import("@/pages/lab/LabPortal").then((module) => ({ default: module.LabPortal })),
+);
+const AdminPortal = lazy(() =>
+  import("@/pages/admin/AdminPortal").then((module) => ({ default: module.AdminPortal })),
+);
 
 export function AppRoutes() {
   return (
@@ -21,7 +32,9 @@ export function AppRoutes() {
         path="/patient/*"
         element={
           <ProtectedRoute portal="patient">
-            <PatientPortal />
+            <Suspense fallback={<p role="status">Loading workspace…</p>}>
+              <PatientPortal />
+            </Suspense>
           </ProtectedRoute>
         }
       />
@@ -29,7 +42,9 @@ export function AppRoutes() {
         path="/doctor/*"
         element={
           <ProtectedRoute portal="doctor">
-            <DoctorPortal />
+            <Suspense fallback={<p role="status">Loading workspace…</p>}>
+              <DoctorPortal />
+            </Suspense>
           </ProtectedRoute>
         }
       />
@@ -37,7 +52,9 @@ export function AppRoutes() {
         path="/lab/*"
         element={
           <ProtectedRoute portal="lab">
-            <LabPortal />
+            <Suspense fallback={<p role="status">Loading workspace…</p>}>
+              <LabPortal />
+            </Suspense>
           </ProtectedRoute>
         }
       />
@@ -45,7 +62,9 @@ export function AppRoutes() {
         path="/admin/*"
         element={
           <ProtectedRoute portal="admin">
-            <AdminPortal />
+            <Suspense fallback={<p role="status">Loading workspace…</p>}>
+              <AdminPortal />
+            </Suspense>
           </ProtectedRoute>
         }
       />

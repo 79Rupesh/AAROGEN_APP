@@ -17,7 +17,15 @@ async function nativeStage(stage){
 const factors=JSON.parse(readFileSync(0, "utf8"));
 if (!env.LAB002_WEB?.startsWith("http://127.0.0.1:")) throw new Error("Disposable loopback frontend required");
 const browser = await chromium.launch({headless:true});
+let nextRoleLogin = 0;
 async function signIn(email) {
+  // All of these isolated browser contexts share the same loopback quota.
+  // Pace new actors before login. Never replay an MFA proof or a mutation.
+  if (env.AAROGEN_DESKTOP_EXCHANGE) {
+    const remaining = nextRoleLogin - Date.now();
+    if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
+    nextRoleLogin = Date.now() + 5000;
+  }
   const ctx = await browser.newContext({baseURL:env.LAB002_WEB});
   const page = await ctx.newPage();
   // A 200 HTML shell does not prove that the Vite dependency graph is ready.
@@ -59,6 +67,24 @@ try {
   let booking, reception, order;
   if(env.BIFIX_BOOKING) {
     booking = JSON.parse(env.BIFIX_BOOKING);
+    if(env.NATIVE_APPROVER) {
+      const approver = await signIn(env.NATIVE_APPROVER);
+      await approver.goto("/lab/finance");
+      await approver.locator("#lab-decision-note").fill("TEST ONLY independent verified refund");
+      const approved = approver.waitForResponse(r => r.url().includes("/approve?") && r.request().method()==="POST");
+      await approver.getByRole("button",{name:"Approve & Complete",exact:true}).click();
+      assert.equal((await approved).status(),200);
+      await approver.getByText("COMPLETED",{exact:true}).first().waitFor();
+      await approver.context().close();
+      const bills = await patient.context().newPage();
+      const began=Date.now();
+      await bills.goto("/patient/billing");
+      await bills.getByRole("button",{name:"View Receipt",exact:true}).click();
+      await bills.getByText("₹90.50",{exact:true}).first().waitFor();
+      await bills.getByText("COMPLETED",{exact:true}).first().waitFor();
+      console.log("TEST ONLY independent refund, Chromium receipt and history ms",Date.now()-began);
+      await bills.close();
+    }
     reception = await signIn(env.LAB002_RECEPTION);
     const mine = await (await patient.request.get("/api/v1/lab-booking/me")).json();
     const target = mine.find(row=>row.id===booking.id);
@@ -151,6 +177,7 @@ try {
   }
   await mutate(admin,portal+"/quality/analyzer-bindings",{site:env.LAB002_SITE,serial:"TEST-ONLY-ANALYZER"},201);
   const policy=await mutate(admin,portal+"/quality/policies",{site:env.LAB002_SITE,serial:"TEST-ONLY-ANALYZER",code:"CBC",
+    ...(env.CA001_LIVE==="1"?{escalation_category:"TEST_ONLY_REVIEW"}:{}),
     sop:"TEST ONLY browser QC",version:"TEST ONLY 1",levels:["NORMAL"],frequency_minutes:30,validity_minutes:40,acceptance:"IN_CONTROL",
     warning:"HOLD",failure:"REPEAT_CONTROLS",effective:new Date(Date.now()-60000).toISOString(),review:new Date(Date.now()+3600000).toISOString()},201);
   const policyUrl=portal+"/quality/policies/"+policy.id;
@@ -180,6 +207,24 @@ try {
   await pathologist.getByLabel("Signing passphrase").fill("TEST ONLY pathologist backup");
   await pathologist.getByRole("button",{name:"Unlock signing key"}).click();
   const assigned=await (await pathologist.request.get("/api/v1"+base+"/assigned-cases")).json();
+  if(env.CA001_LIVE==="1"){
+    const work=await (await tech.request.get("/api/v1"+base+"/bench")).json();
+    const item=work.find(x=>x.order_id===order);
+    assert.ok(item);
+    const safety=base+"/safety/"+order;
+    const ticket=await mutate(tech,safety+"/"+item.result_id,{category:"ESCALATION",reason:"TEST ONLY escalation"},201);
+    const review=safety+"/reviews/"+ticket.ticket;
+    const decide=action=>({action,reason:"TEST ONLY independent review"});
+    await mutate(pathologist,review,decide("REVIEWED"),409);
+    await mutate(pathologist,review,decide("ACKNOWLEDGED"));
+    const denied=await mutate(pathologist,base+"/cases/"+order+"/verify",{result_ids:[item.result_id]},409);
+    assert.match(denied.detail,/Outstanding safety review/);
+    await mutate(pathologist,review,decide("REVIEWED"));
+    const evidence=await (await pathologist.request.get("/api/v1"+safety)).json();
+    assert.deepEqual(evidence.safety_review.map(x=>x.stage),["REVIEWED","ACKNOWLEDGED","OPEN"]);
+    assert.equal(evidence.observation_history[0].origin,"GATEWAY");
+    console.log("TEST ONLY assigned escalation, premature decision denial, acknowledgment hold and independent review passed");
+  }
   assert.equal(assigned.length,1,JSON.stringify(assigned));
   await pathologist.getByRole("button",{name:assigned[0].order_number+" · "+assigned[0].status,exact:true}).click();
   await action(pathologist,"Verify reviewed results","/verify");
@@ -372,6 +417,78 @@ try {
       AAROGEN_TEST_DAY: env.LAB002_DAY,
       AAROGEN_TEST_BOOKING: booking.reference,
     }), { flag: "wx", mode: 0o600 });
+  }
+  if (env.QA_FINAL_ROLES==="1") {
+    // These are the same signed-in contexts after the consent and order tests.
+    // Never log response bodies, query values, real identifiers or input values.
+    const failed=[];
+    async function inspect(actor, path, name) {
+      const page=await actor.context().newPage();
+      const codes=[];
+      let exceptions=0;
+      page.on("pageerror",()=>exceptions++);
+      page.on("response",r=>{
+        if (new URL(r.url()).pathname.startsWith("/api/") && r.status()>=400) codes.push(r.status());
+      });
+      try {
+        const res=await page.goto(path,{waitUntil:"networkidle",timeout:30000});
+        const heading=await page.getByRole("heading",{name,exact:true}).first().isVisible();
+        const result={path,heading,codes,exceptions,status:res.status(),redirect:new URL(page.url()).pathname!==path};
+        console.log("QAF_WORKSPACE",JSON.stringify(result));
+        if (!heading || exceptions || codes.length || !res.ok() || result.redirect) failed.push(path);
+      } finally {
+        await page.close();
+      }
+    }
+    for(const [suffix,heading] of [
+      ["","Authorized Patients"],["/appointments","Publish Availability Slot"],
+      ["/patients","Authorized Patients (Active Consent)"],["/consent","Request Patient Access"],
+      ["/records","Authorized Patient Record Workspace"],["/consultations","Consultations"],
+      ["/notes","Clinical Notes & Diagnosis"],["/prescriptions","E-Prescriptions"],
+      ["/reports","Authorized Diagnostic Lab Reports"],["/settings","Doctor Registration & Clinic Profile"]
+    ]) await inspect(doctor,"/doctor"+suffix,heading);
+    // The fixture grants DRAFT and APPROVE to different branch actors. Neither
+    // has lab-wide access. Test each denial and each authorized response.
+    for (const [actor, capability] of [[admin,"DRAFT"],[pathologist,"APPROVE"]]) {
+      const page=await actor.context().newPage();
+      const path="/lab/quality-policies";
+      const expected={
+        policies:200,
+        "analyzer-bindings":capability==="DRAFT" ? 200 : 403,
+        decisions:capability==="APPROVE" ? 200 : 403,
+      };
+      const unscoped=new Map(),scoped=new Map();
+      let exceptions=0;
+      page.on("pageerror",()=>exceptions++);
+      page.on("response",r=>{
+        const url=new URL(r.url());
+        if(!url.pathname.startsWith("/api/v1"+portal+"/quality/")) return;
+        const key=url.pathname.split("/").at(-1);
+        if (url.searchParams.get("site")===env.LAB002_SITE) scoped.set(key,r.status());
+        else if (!url.search) unscoped.set(key,r.status());
+      });
+      const res=await page.goto(path,{waitUntil:"networkidle"});
+      assert.equal(res.status(),200);
+      await page.getByRole("heading",{name:"Quality policies",exact:true}).waitFor();
+      await page.getByText(/Analyzer bindings unavailable/).waitFor();
+      await page.getByText(/QC decisions unavailable/).waitFor();
+      assert.deepEqual(Object.fromEntries(unscoped),{policies:200,"analyzer-bindings":403,decisions:403});
+      await page.getByPlaceholder("Optional branch UUID").fill(env.LAB002_SITE);
+      await page.getByText(/TEST ONLY browser QC/).waitFor();
+      await page.waitForLoadState("networkidle");
+      assert.deepEqual(Object.fromEntries(scoped),expected);
+      assert.equal(await page.getByText(/Analyzer bindings unavailable/).count(),capability==="APPROVE"?1:0);
+      assert.equal(await page.getByText(/QC decisions unavailable/).count(),capability==="DRAFT"?1:0);
+      if(capability==="DRAFT") await page.getByText("TEST-ONLY-ANALYZER",{exact:true}).waitFor();
+      assert.equal(exceptions,0);
+      assert.equal(new URL(page.url()).pathname,path);
+      console.log("QAF_WORKSPACE",JSON.stringify({path,heading:true,codes:[],exceptions,status:res.status(),
+        redirect:false,capability,labScope:Object.fromEntries(unscoped),branchScope:Object.fromEntries(scoped)}));
+      await page.close();
+    }
+    await inspect(admin,"/lab/clinical-administration","Clinical administration");
+    await inspect(tech,"/lab/clinical-administration","Insufficient Laboratory Role");
+    assert.deepEqual(failed,[],"Authenticated workspace entry");
   }
   console.log("Chromium verified booking, intake, payment, doctor ordering, assigned bench, QC, independent key enrollment, signed release, patient PDF decryption, consent revocation and isolation.");
 } finally {

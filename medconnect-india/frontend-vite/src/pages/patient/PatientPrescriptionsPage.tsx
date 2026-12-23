@@ -32,12 +32,12 @@ export function PatientPrescriptionsPage() {
       clinical_notes: e.details?.notes || e.details?.clinical_notes || e.clinical_notes || undefined,
       medications: meds.map((m) => ({
         name: m.name,
-        dosage: m.dosage || "As directed",
+        dosage: m.dosage || "Not recorded",
         frequency: m.frequency || "—",
         duration: m.duration,
       })),
       issued_at: e.created_at,
-      verification_status: e.verification_status ?? "VERIFIED",
+      verification_status: e.verification_status ?? "PENDING",
       document_id: e.document_id,
     };
   });

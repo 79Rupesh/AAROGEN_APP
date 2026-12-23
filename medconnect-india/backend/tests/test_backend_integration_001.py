@@ -93,7 +93,7 @@ def test_alembic_migration_lineage_single_head():
     cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0033_core_closure_001_fix"], f"Expected single head 0033_core_closure_001_fix, got {heads}"
+    assert heads == ["0037_clinical_acceptance"], f"Expected single head 0037_clinical_acceptance, got {heads}"
     revisions = list(script.walk_revisions("base", "heads"))
     assert len(revisions) >= 29
     seen_ids = set()
@@ -211,7 +211,7 @@ def test_disposable_postgres_backup_and_restore_preserves_health_id(tmp_path):
             src_rev = sconn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
             dst_rev = dconn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
             assert dst_rev == src_rev
-            assert dst_rev in {"0019_numeric_health_ids", "0029_gateway_002", "0030_finance_001", "0031_admin_001", "0032_core_closure_001", "0033_core_closure_001_fix"}
+            assert dst_rev in {"0019_numeric_health_ids", "0029_gateway_002", "0030_finance_001", "0031_admin_001", "0032_core_closure_001", "0033_core_closure_001_fix", "0034_core_integrity_0034", "0035_hardware_001", "0036_notice_dispatch", "0037_clinical_acceptance"}
     finally:
         with psycopg.connect(admin_url, autocommit=True) as conn:
             conn.execute(

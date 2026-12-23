@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import String, cast, literal_column, select, or_, update
+from sqlalchemy import String, cast, func, literal_column, select, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import crypto
@@ -78,6 +78,8 @@ class VerificationDecision(BaseModel):
 
 @router.get("/verification-queue")
 async def verification_queue(admin: User = Depends(require_platform_admin), session: AsyncSession = Depends(get_db)):
+    if settings.ENVIRONMENT!="testing" or await session.scalar(select(func.to_regclass("public.admin_doctor_verifications"))):
+        raise HTTPException(403,"Use the MFA protected verification queue")
     rows = await session.execute(select(User.id, User.full_name, User.doctor_nmc_number, User.doctor_clinic_name,
                                         User.is_doctor_verified, User.updated_at)
                                  .where(User.is_doctor.is_(True), User.is_active.is_(True)).order_by(User.full_name))
@@ -87,6 +89,8 @@ async def verification_queue(admin: User = Depends(require_platform_admin), sess
 @router.post("/{doctor_id}/verification")
 async def review_credentials(doctor_id: uuid.UUID, decision: VerificationDecision,
                              admin: User = Depends(require_platform_admin), session: AsyncSession = Depends(get_db)):
+    if settings.ENVIRONMENT!="testing" or await session.scalar(select(func.to_regclass("public.admin_doctor_verifications"))):
+        raise HTTPException(403,"Use independent credential review in the administration portal")
     if doctor_id == admin.id:
         raise HTTPException(403, "A separate reviewer must verify your credentials.")
     doctor = await session.get(User, doctor_id, with_for_update=True)

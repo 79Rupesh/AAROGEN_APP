@@ -153,6 +153,7 @@ def launch(w, folder, clock, *, shared_port=None, stage=None, on_ingest=None, te
         write(
             dict(
                 endpoint=endpoint, stage=stage, refs=getattr(w, "native_refs", {}),
+                checkIdle=stage is None and os.environ.get("NATIVE_DESKTOP_IDLE") == "1",
                 password=PASS,
                 lab=str(w.lab.id),
                 site=str(w.sites[0].id),
@@ -192,6 +193,13 @@ def launch(w, folder, clock, *, shared_port=None, stage=None, on_ingest=None, te
                     ),
                     flush=True,
                 )
+            elif command == "idleState" and stage is None and os.environ.get("NATIVE_DESKTOP_IDLE") == "1":
+                with psycopg.connect(w.admin) as db:
+                    revoked, = db.execute(
+                        "SELECT is_revoked FROM user_sessions WHERE user_id=%s ORDER BY created_at DESC LIMIT 1",
+                        (w.users[3].id,),
+                    ).fetchone()
+                write(revoked)
             elif command in {"suspend", "revoke", "logout"}:
                 with psycopg.connect(w.admin) as db:
                     if command == "suspend":
@@ -379,3 +387,54 @@ async def test_desktop(tmp_path):
         created = await w.api.post(w.url + "/bookings", headers=w.h[0], json=w.payload)
         assert created.status_code == 200
         await asyncio.to_thread(launch, w, tmp_path, clock[0])
+
+
+@pytest.mark.asyncio
+async def test_native_financial_controls(tmp_path):
+    """Real Chromium checkout and independent WebView2 decisions in a fresh lab."""
+    if os.environ.get("NATIVE_ACCEPTANCE_001") != "1" or os.environ.get("BIFIX_HTTPS") != "1":
+        pytest.skip("Requires the dedicated disposable HTTPS native finance profile")
+    from contextlib import ExitStack
+    from integration_stage import start, clean_env, launch as start_service, ORIGIN
+
+    async with seeded_world() as w:
+        created = await w.api.post(w.url + "/bookings", headers=w.h[0], json=w.payload)
+        assert created.status_code == 200
+        booking = w.url + "/bookings/" + created.json()["id"]
+        check = await w.api.post(booking + "/check-in", headers=w.h[3],
+                                 json={"health_id": w.patients[0].permanent_patient_id})
+        assert check.status_code == 200
+        issue = await w.api.post(booking + "/invoice", headers=w.h[3])
+        assert issue.status_code == 200
+        invoice = issue.json()["id"]
+        with ExitStack() as stack:
+            web_port = port()
+            origin = f"http://127.0.0.1:{web_port}"
+            root, _ = start(stack, tmp_path / "tls", port(), web_port)
+            start_service(stack, tmp_path, "vite", ["node", "node_modules/vite/bin/vite.js",
+                "--mode", "lab002", "--host", "127.0.0.1", "--port", str(web_port), "--strictPort"],
+                clean_env() | dict(NODE_EXTRA_CA_CERTS=str(root), VITE_API_INTERNAL_URL=ORIGIN),
+                ROOT / "frontend-vite", origin + "/login")
+            subprocess.run(["node", "e2e/native-finance.mjs"], check=True, timeout=210,
+                           cwd=ROOT/"frontend", env=clean_env(), input=json.dumps(dict(
+                               origin=origin, email=w.users[0].email, password=PASS)).encode())
+            with psycopg.connect(w.admin) as db:
+                [(number, tx)] = db.execute("""SELECT o.order_number,po.provider_tx_ref
+                    FROM finance_payment_orders po JOIN lab_invoices i ON i.id=po.invoice_id
+                    JOIN test_orders o ON o.id=i.order_id WHERE i.id=%s AND po.status='CAPTURED'""",
+                    (invoice,)).fetchall()
+                assert db.execute("SELECT count(*) FROM lab_payments WHERE invoice_id=%s", (invoice,)).fetchone()==(1,)
+            w.native_refs = dict(number=number, tx=tx)
+            launch(w, tmp_path, None, shared_port=18443, stage="settle", test_root=root)
+            with psycopg.connect(w.admin) as db:
+                assert db.execute("""SELECT requested_by,reviewed_by,approved_by,status,amount_minor
+                    FROM finance_refund_requests WHERE invoice_id=%s""", (invoice,)).fetchall() == [
+                        (w.users[3].id,w.users[2].id,w.users[8].id,"COMPLETED",1000)]
+                assert db.execute("""SELECT b.status,i.match_status,i.resolved_by
+                    FROM finance_settlement_items i JOIN finance_settlement_batches b ON b.id=i.batch_id
+                    WHERE i.branch_id=%s AND i.provider_tx_ref=%s""", (w.sites[0].id,tx)).fetchall() == [
+                        ("RECONCILED","RESOLVED",w.users[8].id)]
+                journal = db.execute("""SELECT sum(debit_minor),sum(credit_minor) FROM finance_ledger_entries
+                    WHERE tenant_id=%s GROUP BY journal_id""",(w.lab.id,)).fetchall()
+                assert len(journal)>=2 and all(a == b and a>0 for a,b in journal)
+            print("TEST ONLY three distinct refund actors, resolved settlement and balanced journals confirmed")

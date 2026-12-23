@@ -78,6 +78,7 @@ export type RecordVerificationStatus =
   | "AMENDED";
 
 export type RecordSourceType =
+  | "PHR"
   | "LAB"
   | "DOCTOR"
   | "HOSPITAL"

@@ -10,6 +10,21 @@ from app.models.user import User
 from session_helpers import issue_test_token
 
 
+def test_access_decisions_describe_required_path_parameters():
+    from app.branch_sandbox.app import create_branch_sandbox_app
+
+    spec = create_branch_sandbox_app(AsyncSessionLocal).openapi()
+    base = "/sandbox/laboratories/{lab_id}/branches/{branch_id}/access/{operation}"
+    for suffix in ("", "/{resource}"):
+        parameters = spec["paths"][base + suffix]["get"]["parameters"]
+        names = ["lab_id", "branch_id", "operation"] + (["resource"] if suffix else [])
+        assert [p["name"] for p in parameters if p["in"] == "path"] == names
+        for p in parameters:
+            if p["in"] == "path":
+                assert p["required"] and p["schema"]["type"] == "string"
+                assert p["schema"].get("format") == (None if p["name"] == "operation" else "uuid")
+
+
 @pytest.mark.asyncio
 async def test_revoke_branch_then_lab_with_same_live_credential(client):
     async with AsyncSessionLocal() as db:

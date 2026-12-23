@@ -5,7 +5,7 @@ from pathlib import Path, PurePosixPath
 import re
 from zipfile import ZipFile
 
-from export_clean_source import permitted
+from export_clean_source import permitted, _REVIEWED_CSV
 
 REQUIRED = {
     "lab-gateway/aarogen_gateway/protocol.py", "lab-gateway/aarogen_gateway/simulator.py",
@@ -36,6 +36,12 @@ def check(path):
         findings = []
         for info in archive.infolist():
             p = PurePosixPath(info.filename)
+            if p.suffix.lower() == ".csv":
+                reviewed = {"medconnect-india/" + name.as_posix(): digest
+                            for name, digest in _REVIEWED_CSV.items()}
+                if (p.as_posix() not in reviewed or info.file_size > 1024 * 1024
+                        or sha256(archive.read(info)).hexdigest() != reviewed[p.as_posix()]):
+                    raise ValueError("Unreviewed spreadsheet in source export")
             if (p.is_absolute() or ".." in p.parts or "\\" in info.filename or ":" in info.filename
                     or p.parts[0] != "medconnect-india" or not permitted(Path(info.filename))):
                 raise ValueError("Unexpected or unsafe member")

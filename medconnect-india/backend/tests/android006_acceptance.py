@@ -188,6 +188,24 @@ async def test_outbox_retry_and_rollback(world):
         assert db.execute("SELECT closed FROM mobile_notice.inbox WHERE kind='BOOKING_REMINDER' AND owner=%s",(w.users[0].id,)).fetchone()==(True,)
         assert db.execute("SELECT count(*) FROM mobile_notice.attempt WHERE job=%s",(job,)).fetchone()==(2,)
 
+async def test_dispatch_rechecks_lease_and_account_without_user_read(world):
+    from app.services.notifications import revalidate_dispatch_authorization
+    w = world
+    assert (await w.api.put(BASE+"/preferences", headers=w.h[0], json={"email":True})).status_code == 200
+    assert (await w.api.post(w.url+"/bookings", headers=w.h[0], json=w.payload)).status_code == 200
+    with psycopg.connect(os.environ["MOBILE_TEST_WORKER_URL"], autocommit=True) as worker:
+        assert worker.execute("""SELECT has_table_privilege(current_user,'public.users','SELECT'),
+            has_function_privilege('medconnect_app_user',
+            'mobile_notice.dispatch_allowed(uuid,uuid,uuid,uuid,text,text)','EXECUTE')""").fetchone() == (False,False)
+        job = worker.execute("SELECT mobile_notice.take()").fetchone()[0]
+        assert revalidate_dispatch_authorization(worker,job)
+        for field in ("job","lease","target","ref"):
+            assert not revalidate_dispatch_authorization(worker, job | {field:str(uuid4())})
+        with psycopg.connect(w.admin) as db:
+            db.execute("UPDATE users SET is_active=false WHERE id=%s",(w.users[0].id,))
+        assert not revalidate_dispatch_authorization(worker,job)
+
+
 async def test_invalid_device_and_dead_letter(world):
     w=world
     transport=SyntheticTransport()

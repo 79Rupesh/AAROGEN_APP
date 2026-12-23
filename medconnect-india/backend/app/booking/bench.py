@@ -133,6 +133,8 @@ async def result(
         {"lab": lab, "code": data.parameter_code},
     ):
         raise HTTPException(409, "Test unavailable")
+    from .safety import observation
+    await observation(db,lab,site,user,row,data)
     await record_audit_event(
         db, "BOOKING_RESULT_ENTERED", user.id, lab, details={"result": row["result_id"]}
     )
@@ -147,7 +149,7 @@ async def result(
     elif await db.scalar(text("SELECT serial FROM booking_sandbox.result_source WHERE result=:result"),{"result":row["result_id"]}):
         raise HTTPException(422,"Specify the bound analyzer when updating this result")
     saved = await diagnostics.ingest_machine_result(
-        lab, data, diagnostics.AssignedBookingContext(lab, LaboratoryRole.TECHNICIAN), db
+        lab, data, diagnostics.AssignedBookingContext(lab, LaboratoryRole.TECHNICIAN), db, user
     )
     return {"id": saved.id, "status": saved.status}
 
@@ -158,6 +160,8 @@ async def review(lab:UUID,site:UUID,barcode:str,data:diagnostics.ResultReviewReq
     entries=await assigned_sample(db,lab,site,user,barcode)
     if not set(data.result_ids).issubset({r["result_id"] for r in entries}):
         raise HTTPException(404,"Result outside assigned sample")
+    from .safety import require_clear
+    await require_clear(db,lab,entries[0]["order_id"])
     for result_id in data.result_ids:
         reason=await evaluate(db,lab,site,result_id,user)
         if reason:

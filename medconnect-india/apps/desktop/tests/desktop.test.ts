@@ -2,6 +2,7 @@ import {describe,it,expect} from 'vitest'
 import {message,matching,selected,type Identity} from '../src/services'
 import {label} from '../src/localization'
 import config from '../src-tauri/tauri.conf.json'
+import packageInfo from '../package.json'
 import grant from '../src-tauri/capabilities/main.json'
 
 describe('Desktop trust boundary',()=>{
@@ -32,8 +33,9 @@ describe('Desktop trust boundary',()=>{
     expect(label('inbox','hi')).toBe('सूचनाएँ')
     expect(label('inbox','en')).toBe('Inbox')
   })
-  it('preserves DESKTOP-002 version 0.4.2 and strict CSP',()=>{
-    expect(config.version).toBe('0.4.2')
+  it('matches the badge version to the Tauri package and checks strict CSP',()=>{
+    expect(config.version).toBe(packageInfo.version)
+    expect(config.version).toBe('0.4.8')
     expect(config.app.security.csp).not.toContain('unsafe-inline')
   })
 })

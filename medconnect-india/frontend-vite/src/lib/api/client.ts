@@ -1,6 +1,7 @@
 import { endpoints } from "./endpoints";
 
 const API_BASE = "/api/v1";
+export const phrSandboxEnabled = ["test", "lab002", "qa-final001"].includes(import.meta.env.MODE);
 
 export class ApiError extends Error {
   public readonly status: number;
@@ -123,8 +124,10 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     }
   }
 
+  const phr = path.startsWith("/phr/patients/");
+  if (phr && !phrSandboxEnabled) throw new ApiError("PHR service unavailable in this build.", 501);
   const doRequest = () =>
-    fetch(`${API_BASE}${path}`, {
+    fetch(phr ? path : API_BASE + path, {
       ...rest,
       method,
       headers,

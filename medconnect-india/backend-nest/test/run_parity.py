@@ -48,7 +48,11 @@ def main():
     mode.add_argument("--android002", action="store_true", help="Exercise native verification and recovery on disposable FastAPI")
     mode.add_argument("--android003-fix", action="store_true", help="Exercise Android patient closure against isolated main FastAPI and PHR")
     mode.add_argument("--backend-integration", action="store_true", help="Run BACKEND-INTEGRATION-001 migration, RLS, readiness, backup/restore and security verification")
+    mode.add_argument("--performance002", choices=("paced","endurance","history","paired","web","pool","mixed","tier2","tier3"),
+                      help="TEST ONLY disposable performance measurements")
     args = parser.parse_args()
+    if args.performance002:
+        args.backend_integration = True
     pg_bin = os.environ.get("PG_BINDIR")
     pg_ctl = shutil.which("pg_ctl", path=pg_bin)
     initdb = shutil.which("initdb", path=pg_bin)
@@ -82,13 +86,14 @@ def main():
             run_tests(db_port, passwords, folder, browser=args.browser, branch_review=args.branch_review,
                       auth004=args.auth004, vault002=args.vault002, lab002=args.lab002,
                       android001=args.android001, android002=args.android002, android003_fix=args.android003_fix,
-                      backend_integration=args.backend_integration)
+                      backend_integration=args.backend_integration, measurement=args.performance002)
         finally:
             subprocess.run([pg_ctl, "-D", data, "-m", "fast", "-w", "stop"], check=True)
 
 
 def run_tests(db_port, passwords, folder, *, browser, branch_review=False, auth004=False, vault002=False,
-              lab002=False, android001=False, android002=False, android003_fix=False, backend_integration=False):
+              lab002=False, android001=False, android002=False, android003_fix=False, backend_integration=False,
+              measurement=None):
     database = "aarogen_auth004_test" if auth004 or vault002 or lab002 or android003_fix or backend_integration else "aarogen_auth_test"
     conn = dict(host="127.0.0.1", port=db_port, user="fixture_admin", password=passwords["fixture_admin"])
     with psycopg.connect(**conn, dbname="postgres", autocommit=True) as db:
@@ -146,13 +151,53 @@ def run_tests(db_port, passwords, folder, *, browser, branch_review=False, auth0
     if backend_integration:
         env["AUTH004_ADMIN_URL"] = url("fixture_admin").replace("postgresql:", "postgresql+psycopg:")
         env["AUTH004_WRITER"] = env["DATABASE_URL"]
+        profile = os.environ.get("AAROGEN_PERFORMANCE_001")
+        if measurement:
+            env.pop("MIGRATION_DATABASE_URL")
+            if measurement == "mixed":
+                env["LAB002_FIXTURE_URL"] = url("fixture_admin")
+            env.update(DEBUG="false", PYTHONPATH=str(BACKEND)+os.pathsep+env["PYTHONPATH"])
+            subprocess.run([sys.executable, "tests/performance002.py", measurement],
+                           cwd=BACKEND, env=env, check=True)
+            return
+        if profile:
+            if profile not in {"load", "history", "paired", "edge", "endurance", "finance"}:
+                raise ValueError("Unknown TEST ONLY measurement")
+            env.pop("MIGRATION_DATABASE_URL")
+            env.update(DEBUG="false", PYTHONPATH=str(BACKEND)+os.pathsep+env["PYTHONPATH"])
+            subprocess.run([sys.executable, "tests/performance001.py", profile],
+                           cwd=BACKEND, env=env, check=True)
+            return
         subprocess.run(
             [sys.executable, "-m", "pytest", "tests/test_backend_integration_001.py",
-             "tests/test_health.py", "tests/test_multitenant_rls.py",
+             "tests/test_health.py", "tests/test_multitenant_rls.py", "tests/test_performance001.py",
              "tests/test_security_001_hardening.py", "tests/test_security_001_fix.py",
-             "tests/integration_fix.py", "tests/integration_redis.py", "tests/test_provider_readiness.py", "tests/test_provider_001.py", "tests/test_finance_001.py", "tests/test_admin_001.py", "tests/test_core_closure_001.py", "tests/test_core_closure_001_fix.py", "-rs", "-q", "-s", "--tb=short", "--basetemp", str(folder/"pytest"),
+             "tests/integration_fix.py", "tests/integration_redis.py", "tests/test_provider_readiness.py", "tests/test_provider_001.py", "tests/test_finance_001.py", "tests/test_admin_001.py", "tests/test_core_closure_001.py", "tests/test_core_closure_001_fix.py", "tests/test_core_integrity_0034.py", "tests/test_provider_closure_001.py", "-rs", "-q", "-s", "--tb=short", "--basetemp", str(folder/"pytest"),
              "-p","no:cacheprovider"], cwd=BACKEND, env=env, check=True)
         return
+    signup = lab002 and env.get("NATIVE_ANDROID_SIGNUP") == "1"
+    if android002 or android001 or android003_fix or signup:
+        # Keep Flutter builds on the private development drive. Only run a
+        # staging copy whose app and acceptance sources match this checkout.
+        checkout = NEST.parent / "apps" / "android"
+        mirror = os.environ.get("AAROGEN_TEST_ANDROID_ROOT")
+        if mirror:
+            root = Path(mirror).resolve(strict=True)
+            if root == checkout.resolve() or not Path(mirror).is_absolute():
+                raise RuntimeError("Expected a separate absolute Flutter staging directory")
+            for component in ("lib", "test", "integration_test", "android/app/src"):
+                files = {p.relative_to(checkout) for p in (checkout / component).rglob("*")
+                         if p.is_file() and p.name != "GeneratedPluginRegistrant.java"}
+                copied = {p.relative_to(root) for p in (root / component).rglob("*")
+                          if p.is_file() and p.name != "GeneratedPluginRegistrant.java"}
+                if not files or files != copied or any(
+                    (root / path).read_bytes() != (checkout / path).read_bytes() for path in files
+                ):
+                    raise RuntimeError("Flutter staging copy is stale in " + component)
+            for name in ("pubspec.yaml", "pubspec.lock", "android/app/build.gradle.kts"):
+                if (root / name).read_bytes() != (checkout / name).read_bytes():
+                    raise RuntimeError("Flutter staging metadata mismatch in " + name)
+            env["AAROGEN_TEST_ANDROID_ROOT"] = str(root)
     if android003_fix:
         emulator = os.environ.get("AAROGEN_ANDROID003_FIX_EMULATOR", "")
         if not emulator.startswith("emulator-") or not emulator[9:].isdigit():
@@ -246,6 +291,7 @@ def run_tests(db_port, passwords, folder, *, browser, branch_review=False, auth0
             with psycopg.connect(**conn, dbname=database) as db:
                 db.execute("""GRANT USAGE ON SCHEMA mobile_notice TO aarogen_notification_worker;
                     GRANT EXECUTE ON FUNCTION mobile_notice.take(),mobile_notice.finish(uuid,text,text),
+                    mobile_notice.dispatch_allowed(uuid,uuid,uuid,uuid,text,text),
                     mobile_notice.confirm_receipt(text) TO aarogen_notification_worker""")
             env["MOBILE_TEST_WORKER_URL"]=url("aarogen_notification_worker")
             subprocess.run([sys.executable,"-m","pytest","tests/android006_acceptance.py","-q","--tb=short",
@@ -256,6 +302,8 @@ def run_tests(db_port, passwords, folder, *, browser, branch_review=False, auth0
                             "-q", "-s", "--tb=short", "--basetemp", str(folder / "pytest"),
                             "-p", "no:cacheprovider"], cwd=BACKEND, env=env, check=True, timeout=540)
             return
+        if signup:
+            register_native_patient(env, folder)
         subprocess.run([sys.executable, "-m", "pytest", "tests/lab002_acceptance.py", "-q", "--tb=short",
                         "--basetemp", str(folder / "pytest"), "-p", "no:cacheprovider"], cwd=BACKEND, env=env, check=True)
         return
@@ -365,6 +413,55 @@ def run_tests(db_port, passwords, folder, *, browser, branch_review=False, auth0
         raise SystemExit(f"Full Python suite exit {regression.returncode}, independent clinical diagnostic exit {diagnostic_status}")
 
 
+def register_native_patient(env, folder):
+    """TEST ONLY. Provision the patient by UI before any lab fixtures are seeded."""
+    import hashlib
+
+    serial = "emulator-5556"
+    if not all((
+        env.get("NATIVE_ACCEPTANCE_001") == "1",
+        env.get("BIFIX_HTTPS") == "1",
+        env.get("AAROGEN_ANDROID005_EMULATOR") == serial,
+        env.get("AAROGEN_ANDROID_TEST_EMULATOR") == serial,
+        env.get("ENVIRONMENT") == "testing",
+        env.get("AAROGEN_TEST_ANDROID_ROOT"),
+    )):
+        raise RuntimeError("Dedicated Android TEST ONLY staging profile required")
+    adb = [shutil.which("adb"), "-s", serial]
+    package = "com.aarogen.health"
+    def installed():
+        if subprocess.check_output([*adb, "emu", "avd", "name"]).splitlines()[0] != b"AAROGEN_TEST_ONLY_API30":
+            raise RuntimeError("Unexpected emulator")
+        base = subprocess.run([*adb, "shell", "pm", "path", package], capture_output=True, timeout=30)
+        if not base.stdout and base.returncode == 1:
+            return None
+        import re
+        match = re.fullmatch(rb"package:(/data/app/[a-zA-Z0-9._=~/+-]+/base[.]apk)", base.stdout.strip())
+        if not match:
+            raise RuntimeError("Unexpected APK path")
+        return subprocess.check_output([*adb, "shell", "sha256sum", match[1].decode()]).split()[0].decode()
+
+    def digest(path):
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    apk = Path(env["BIFIX_DEVICE_RUN"]) / "device.apk"
+    original = digest(apk)
+    if installed() != original:
+        raise RuntimeError("Pinned staging build must be installed first")
+    run_android_contract(env, folder, android002=True)
+    account = Path(env["AAROGEN_TEST_ANDROID_ROOT"]) / "build/app/outputs/flutter-apk/app-debug.apk"
+    current = installed()
+    if current is not None and current != digest(account):
+        raise RuntimeError("Preserving unknown package after registration")
+    if digest(apk) != original:
+        raise RuntimeError("Pinned staging build changed")
+    subprocess.run([*adb, "install", "--no-streaming", "-r", str(apk)], check=True, timeout=180)
+    if installed() != original:
+        raise RuntimeError("Pinned application verification failed")
+    print("TEST ONLY registration completed and pinned booking APK checked", flush=True)
+
+
 def run_android_contract(env, folder, *, android002=False):
     """Run the native HTTP contract test without an existing Android or clinical database."""
     flutter = shutil.which("flutter.bat" if os.name == "nt" else "flutter")
@@ -374,6 +471,10 @@ def run_android_contract(env, folder, *, android002=False):
     origin = f"http://127.0.0.1:{api_port}"
     outbox = folder / "sms"
     api_env = env | {"E2E_SMS_OUTBOX": str(outbox), "E2E_API_PORT": str(api_port)}
+    if os.environ.get("AAROGEN_ANDROID_TEST_EMULATOR"):
+        # 10.0.2.2 is the Android emulator alias for this fixture's loopback
+        # listener. Keep the isolated HTTPS stage and production hosts unchanged.
+        api_env["ALLOWED_HOSTS"] = json.dumps(["127.0.0.1", "localhost", "10.0.2.2"])
     if android002:
         api_env.update(SMTP_HOST="localhost", SMTP_FROM="aarogen-test@example.com",
                        SMTP_USERNAME="", SMTP_PASSWORD="", E2E_ANDROID_RESET_CAPTURE="1")
@@ -393,7 +494,7 @@ def run_android_contract(env, folder, *, android002=False):
                     time.sleep(0.2)
             else:
                 raise RuntimeError("Isolated FastAPI did not become ready")
-            android = NEST.parent / "apps" / "android"
+            android = Path(env.get("AAROGEN_TEST_ANDROID_ROOT") or NEST.parent / "apps" / "android")
             test_command = [flutter, "--suppress-analytics", "test", "--no-pub", "--reporter", "expanded",
                             "--dart-define=AAROGEN_TEST_LIVE=true", "--dart-define=AAROGEN_ENV=local",
                             f"--dart-define=AAROGEN_API_BASE_URL={origin}",
@@ -413,6 +514,8 @@ def run_android_contract(env, folder, *, android002=False):
                                 "integration_test/smoke_test.dart"]
                 if android002:
                     device_command[-1] = "integration_test/account_test.dart"
+                    if env.get("NATIVE_ANDROID_SIGNUP") == "1":
+                        device_command.insert(2, "--no-uninstall")
                     run_android_device(device_command, android, outbox, emulator)
                 else:
                     subprocess.run(device_command, cwd=android, check=True)
@@ -508,7 +611,19 @@ def inspect_branch_evidence(db):
                 "(a.order_id,a.tenant_id,a.version+1)=(b.order_id,b.tenant_id,b.version) WHERE a.signer_user_id IS NOT NULL AND b.signer_user_id IS NOT NULL",
             "tenant-linked audit": "FROM audit_events e JOIN laboratories l ON l.id=e.laboratory_id",
         }
-        assert not branch_fields
+        # Unlike the AUTH-004 rehearsal, this runner uses the current migration head.
+        # Fail on any additional branch surface until it is explicitly reviewed.
+        scoped = {
+            "lab_invoices", "finance_payment_orders", "finance_refund_requests",
+            "finance_reconciliation_exceptions", "finance_settlement_batches",
+            "finance_settlement_items", "finance_ledger_entries",
+        }
+        expected = {(table, "branch_id") for table in scoped}
+        expected.update(("admin_branch_verifications", col) for col in (
+            "id", "laboratory_id", "branch_id", "submitted_by", "reviewed_by",
+            "status", "evidence_ref", "decision_note", "created_at", "updated_at"))
+        assert set(branch_fields) == expected, "Review public branch/owner catalog drift"
+        assert scoped <= {name for name, enabled, forced in tables if enabled and forced}
         for label, joins in chains.items():
             count = db.execute("SELECT count(*) " + joins).fetchone()[0]
             assert count > 0, label

@@ -1,0 +1,51 @@
+name: AAROGEN Approval-Gated Staging Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_revision:
+        description: "Verified Git SHA or tag to validate for private staging"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  preflight-and-verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install preflight dependencies
+        run: pip install --no-cache-dir pyyaml alembic sqlalchemy psycopg[binary]
+      - name: Run staging preflight (strict YAML & single Alembic head)
+        env:
+          ENVIRONMENT: testing
+        run: python -u medconnect-india/scripts/staging_preflight.py --allow-testing
+      - name: Verify clean source export & exclusion checks
+        run: python -u medconnect-india/scripts/test_export_clean_source.py
+
+  staging-deploy-gated:
+    needs: preflight-and-verify
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Enforce the deployment gate on the checked-out revision
+        env:
+          TARGET_REVISION: ${{ inputs.target_revision }}
+          ENVIRONMENT: staging
+        run: |
+          test "$TARGET_REVISION" = "$GITHUB_SHA"
+          python medconnect-india/backend/app/core/release_gate.py staging

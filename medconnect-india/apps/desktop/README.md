@@ -1,4 +1,4 @@
-# AAROGEN Desktop 0.1.0 · TEST ONLY
+# AAROGEN Desktop 0.4.8 · TEST ONLY
 
 Windows x64 development workspace for authorized laboratory staff. All user and business operations go to the existing FastAPI sandbox. No production host, database credential, workstation key or clinical signing integration is included. Use a dedicated test Windows user and synthetic fixtures. An ordinary launch has no server. The disposable acceptance harness supplies a temporary loopback port. Each launch requires login.
 

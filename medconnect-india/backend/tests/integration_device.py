@@ -59,7 +59,7 @@ def copy_tls(destination):
     return pins
 
 
-def exercise(device, payload, reserving, stack, defines):
+def exercise(device, payload, reserving, stack, defines, *, finance=None):
     """Launch a known debug APK twice, without compiling during a clinical flow."""
     package = "com.aarogen.health"
     mailbox = "cache/aarogen-lab002-18443.json"
@@ -79,7 +79,8 @@ def exercise(device, payload, reserving, stack, defines):
         if digest != hashlib.file_digest(apk, "sha256").hexdigest():
             raise RuntimeError("The installed test package has changed")
     nonce = uuid4().hex
-    phase = "reserve" if reserving else "review"
+    phase = finance or ("reserve" if reserving else "review")
+    assert phase in {"reserve", "review", "pending", "recover", "receipt"}
     result = "cache/result-" + nonce
     shell("am", "force-stop", package, check=True)
     stack.callback(shell, "run-as", package, "rm", "-f", result, result+".tmp")
@@ -88,14 +89,22 @@ def exercise(device, payload, reserving, stack, defines):
           input=json.dumps(data).encode(), check=True)
     print("TEST ONLY Android pinned HTTPS starting", phase, flush=True)
     try:
-        shell("am", "start", "-W", "-n", package+"/.MainActivity", check=True)
+        began = time.monotonic()
+        started = shell("am", "start", "-W", "-n", package+"/.MainActivity", check=True)
+        for metric in re.findall(rb"(?:TotalTime|WaitTime): [0-9]+", started.stdout):
+            print("TEST ONLY Android", phase, metric.decode(), flush=True)
         deadline = time.monotonic() + 360
         while time.monotonic() < deadline:
             status = shell("run-as", package, "cat", result)
             if status.returncode == 0:
                 if status.stdout != (nonce+" PASS").encode():
                     raise RuntimeError("Android scenario failed: " + phase)
-                print("TEST ONLY Android pinned HTTPS complete", phase, flush=True)
+                print("TEST ONLY Android pinned HTTPS complete", phase,
+                      "scenario ms", round((time.monotonic() - began)*1000), flush=True)
+                memory = shell("dumpsys", "meminfo", package)
+                pss = re.search(rb"TOTAL(?: PSS:)?\s+(\d+)", memory.stdout)
+                if pss:
+                    print("TEST ONLY Android PSS KiB", int(pss[1]), flush=True)
                 return
             time.sleep(1)
         raise TimeoutError("Android scenario timed out: " + phase)

@@ -91,7 +91,7 @@ def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
             algorithms=[settings.ALGORITHM],
             options={"require": ["exp", "sub", "iat"]}
         )
-        if payload.get("type") != "access":
+        if payload.get("type") != "access" or payload.get("iss") is not None or payload.get("aud") is not None:
             return None
         return payload
     except (jwt.PyJWTError, Exception):

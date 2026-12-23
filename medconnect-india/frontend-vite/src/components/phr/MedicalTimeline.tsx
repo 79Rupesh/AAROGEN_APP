@@ -4,6 +4,7 @@ import type { MedicalTimelineItem } from "@/lib/api/types";
 import { VerificationStatusBadge } from "./VerificationStatusBadge";
 
 const SOURCE_LABELS: Record<MedicalTimelineItem["source_type"], string> = {
+  PHR: "Personal health record",
   LAB: "Diagnostic Lab",
   DOCTOR: "Doctor",
   HOSPITAL: "Hospital",
@@ -37,7 +38,7 @@ export function MedicalTimeline({ items }: { items: MedicalTimelineItem[] }) {
               </div>
               <h3 className="mt-2 text-sm font-semibold text-aarogen-navy">{item.title}</h3>
               <p className="text-xs text-aarogen-muted">
-                Source: {item.source_name} · {new Date(item.recorded_at).toLocaleString()}
+                Source: {item.source_name} · {Number.isFinite(Date.parse(item.recorded_at)) ? new Date(item.recorded_at).toLocaleString() : "Date unavailable"}
               </p>
             </div>
             {typeof item.document_count === "number" && (

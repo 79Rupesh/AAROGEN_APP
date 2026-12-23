@@ -22,6 +22,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.logging import logger
 from app.core.crypto import compute_blind_index
+from app.services.provider_contracts import (
+    DeliveryStatus,
+    ProviderOperationResult,
+    RetryClass,
+    provider_metrics,
+)
 
 # In-memory IP rate limiter: tracks OTP request timestamps per IP address
 # Max 10 requests per 60-second sliding window per client IP
@@ -111,41 +117,153 @@ class MockSMSProvider(BaseSMSProvider):
         return True
 
 
+def map_twilio_status(raw_status: str) -> DeliveryStatus:
+    s = (raw_status or "").strip().lower()
+    if s in {"queued", "accepted", "sending", "scheduled"}:
+        return DeliveryStatus.PROVIDER_ACCEPTED
+    if s in {"delivered", "read"}:
+        return DeliveryStatus.DELIVERED
+    if s == "canceled":
+        return DeliveryStatus.CANCELLED
+    return DeliveryStatus.FAILED
+
+
+def verify_twilio_webhook_signature(
+    url: str,
+    params: dict[str, str],
+    signature: str,
+    auth_token: str,
+) -> bool:
+    """Verifies Twilio X-Twilio-Signature (HMAC-SHA1 base64 over URL + sorted params)."""
+    import base64
+
+    if not url or not signature or not auth_token:
+        return False
+    canonical = url + "".join(f"{k}{params[k]}" for k in sorted(params.keys()))
+    digest = hmac.new(auth_token.encode("utf-8"), canonical.encode("utf-8"), hashlib.sha1).digest()
+    expected = base64.b64encode(digest).decode("ascii")
+    return hmac.compare_digest(expected, signature.strip())
+
+
 class TwilioSMSProvider(BaseSMSProvider):
     """Production Twilio SMS provider using Twilio Programmable Messaging REST API."""
 
-    async def send_otp(self, phone_number: str, otp_code: str, purpose: str) -> bool:
+    def __init__(self, *, transport_client=None) -> None:
+        self._transport_client = transport_client
+
+    async def send_otp_result(self, phone_number: str, otp_code: str, purpose: str) -> ProviderOperationResult:
+        import httpx
+        import uuid
+
+        started = time.perf_counter()
+        op_id = str(uuid.uuid4())
         if not settings.TWILIO_ACCOUNT_SID or not settings.TWILIO_AUTH_TOKEN or not settings.TWILIO_FROM_NUMBER:
             logger.error("Twilio credentials or sender number not configured; cannot dispatch live SMS.")
-            return False
+            res = ProviderOperationResult(
+                request_id=op_id,
+                operation_id=op_id,
+                status=DeliveryStatus.FAILED,
+                retry_class=RetryClass.PERMANENT,
+                error_code="SMS_NOT_CONFIGURED",
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+            )
+            provider_metrics.record("sms_otp", res)
+            return res
 
-        import httpx
         norm_dest = normalize_indian_mobile(phone_number)
         url = f"https://api.twilio.com/2010-04-01/Accounts/{settings.TWILIO_ACCOUNT_SID}/Messages.json"
         body = f"Your AAROGEN verification code is {otp_code}. Valid for {settings.OTP_EXPIRY_SECONDS // 60} minutes. Do not share this code."
 
+        own_client = self._transport_client is None
+        client = self._transport_client or httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False)
+        retries = 0
         try:
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False) as client:
-                resp = await client.post(
-                    url,
-                    auth=(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN),
-                    data={"To": norm_dest, "From": settings.TWILIO_FROM_NUMBER, "Body": body},
-                )
-            if resp.status_code not in (200, 201):
+            for attempt in range(2):
+                try:
+                    resp = await client.post(
+                        url,
+                        auth=(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN),
+                        data={"To": norm_dest, "From": settings.TWILIO_FROM_NUMBER, "Body": body},
+                    )
+                except (httpx.HTTPError, ValueError):
+                    if attempt == 0:
+                        retries += 1
+                        continue
+                    logger.warning("Twilio SMS acceptance could not be confirmed")
+                    res = ProviderOperationResult(
+                        request_id=op_id,
+                        operation_id=op_id,
+                        status=DeliveryStatus.FAILED,
+                        retry_class=RetryClass.TRANSIENT,
+                        error_code="NETWORK_TIMEOUT",
+                        latency_ms=(time.perf_counter() - started) * 1000.0,
+                    )
+                    provider_metrics.record("sms_otp", res, retries=retries)
+                    return res
+
+                if resp.status_code in (200, 201):
+                    payload = resp.json()
+                    sid = payload.get("sid") if isinstance(payload, dict) else None
+                    mapped = map_twilio_status(str(payload.get("status", "queued"))) if isinstance(payload, dict) else DeliveryStatus.FAILED
+                    if not sid or mapped == DeliveryStatus.FAILED:
+                        res = ProviderOperationResult(
+                            request_id=op_id,
+                            operation_id=op_id,
+                            status=DeliveryStatus.FAILED,
+                            retry_class=RetryClass.PERMANENT,
+                            error_code="TWILIO_REJECTED",
+                            latency_ms=(time.perf_counter() - started) * 1000.0,
+                        )
+                        provider_metrics.record("sms_otp", res, retries=retries)
+                        return res
+                    logger.info("Twilio accepted the SMS request")
+                    res = ProviderOperationResult(
+                        request_id=op_id,
+                        operation_id=op_id,
+                        status=mapped,
+                        provider_ref=str(sid),
+                        latency_ms=(time.perf_counter() - started) * 1000.0,
+                    )
+                    provider_metrics.record("sms_otp", res, retries=retries)
+                    return res
+
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                    retries += 1
+                    continue
+
+                if resp.status_code in (401, 403):
+                    rc, ec = RetryClass.AUTH_ERROR, "AUTH_ERROR"
+                elif resp.status_code == 429:
+                    rc, ec = RetryClass.RATE_LIMITED, "RATE_LIMITED"
+                elif resp.status_code == 400:
+                    rc, ec = RetryClass.PERMANENT, "INVALID_RECIPIENT"
+                else:
+                    rc, ec = RetryClass.TRANSIENT, f"HTTP_{resp.status_code}"
                 logger.warning("Twilio SMS request returned status=%d", resp.status_code)
-                return False
-            payload = resp.json()
-            if not isinstance(payload, dict) or not payload.get("sid") or payload.get("status") in {
-                "failed", "undelivered", "canceled"
-            }:
-                logger.warning("Twilio SMS acceptance could not be confirmed")
-                return False
-            logger.info("Twilio accepted the SMS request")
-            return True
-        except (httpx.HTTPError, ValueError):
-            # A timed-out provider call may already have been accepted.
-            logger.warning("Twilio SMS acceptance could not be confirmed")
-            return False
+                res = ProviderOperationResult(
+                    request_id=op_id,
+                    operation_id=op_id,
+                    status=DeliveryStatus.FAILED,
+                    retry_class=rc,
+                    error_code=ec,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                )
+                provider_metrics.record("sms_otp", res, retries=retries)
+                return res
+        finally:
+            if own_client:
+                await client.aclose()
+        return ProviderOperationResult(
+            request_id=op_id,
+            operation_id=op_id,
+            status=DeliveryStatus.FAILED,
+            retry_class=RetryClass.TRANSIENT,
+            error_code="SMS_UNKNOWN_FAILURE",
+        )
+
+    async def send_otp(self, phone_number: str, otp_code: str, purpose: str) -> bool:
+        res = await self.send_otp_result(phone_number, otp_code, purpose)
+        return res.status in (DeliveryStatus.PROVIDER_ACCEPTED, DeliveryStatus.DELIVERED)
 
 
 # Provider instance

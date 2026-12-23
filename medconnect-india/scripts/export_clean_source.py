@@ -68,6 +68,16 @@ _PRIVATE = SECRET_KEY_EXTS | EXCLUDE_EXTS | {
 }
 
 
+_QA_MATRIX = Path("documentation/AAROGEN_QA_FINAL_001_ACCEPTANCE_MATRIX.csv")
+_QA_MATRIX_SHA256 = "429eb6cbc82cf1224ef63be32065904b2300f84bcfbef68f009986b9843ce364"
+_PERF_CSV = Path("documentation/AAROGEN_PERFORMANCE_001_BENCHMARKS.csv")
+_PERF2_CSV = Path("documentation/AAROGEN_PERFORMANCE_002_BENCHMARKS.csv")
+_REVIEWED_CSV = {
+    _QA_MATRIX: _QA_MATRIX_SHA256,
+    _PERF_CSV: "a9bf45257aca9e98201909e4d7b88260d2ccdf24dd6e5468e58c99b3008b3da3",
+}
+
+
 def permitted(path: Path) -> bool:
     name = path.name.casefold()
     parts = [part.casefold() for part in path.parts]
@@ -93,6 +103,8 @@ def permitted(path: Path) -> bool:
                 "postmaster.pid", ".npmrc", ".pypirc", ".flutter-plugins-dependencies",
                 "id_rsa", "id_ed25519", "credentials.json", "token.json"}:
         return False
+    if any(path in (file, Path("medconnect-india") / file) for file in _REVIEWED_CSV):
+        return True  # export_source additionally pins the reviewed synthetic bytes below
     if name in _PRIVATE or any(ext.casefold() in _PRIVATE for ext in path.suffixes):
         return False
     return not (name.endswith(".sql") and re.search(r"dump|backup|snapshot_data", name))
@@ -111,6 +123,16 @@ def export_source(src_dir: Path, out_zip: Path) -> tuple[int, int]:
             for name in sorted(files):
                 full = Path(root) / name
                 if full.is_symlink() or not permitted(full.relative_to(src_dir)) or full.resolve()==out_zip.resolve():
+                    continue
+                if full.suffix.casefold() == ".csv":
+                    # Never export arbitrary spreadsheet content, even under the approved name.
+                    from hashlib import sha256
+                    expected = _REVIEWED_CSV.get(full.relative_to(src_dir))
+                    if expected and full.stat().st_size <= 1024 * 1024:
+                        data = full.read_bytes()
+                        if sha256(data).hexdigest() == expected:
+                            zf.writestr(full.relative_to(src_dir.parent).as_posix(), data)
+                            count += 1
                     continue
                 if full.suffix.lower()==".json" and re.search(
                     rb'"type"\s*:\s*"service_account"|"private_key"\s*:\s*"-----BEGIN', full.read_bytes()

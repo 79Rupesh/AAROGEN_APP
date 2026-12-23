@@ -20,6 +20,12 @@ export default defineConfig(({ mode }) => {
         warmup: {clientFiles: ["./src/main.tsx", "./src/lib/crypto/*.ts"]},
       } : {}),
       proxy: {
+        ...(mode === "lab002" || mode === "qa-final001" ? {
+          "/phr/patients/": {
+            target: env.VITE_API_INTERNAL_URL || "http://127.0.0.1:8000",
+            changeOrigin: true,
+          },
+        } : {}),
         "/api/v1": {
           target: env.VITE_API_INTERNAL_URL || "http://127.0.0.1:8000",
           changeOrigin: true,

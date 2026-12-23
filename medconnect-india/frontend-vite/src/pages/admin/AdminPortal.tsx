@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { PortalShell } from "@/components/layout/PortalShell";
 import { Card } from "@/components/ui/Card";
@@ -91,6 +91,23 @@ function AdminOverviewPage() {
           </div>
         </div>
       </Card>
+      <Card title="Clinical governance" subtitle="Aggregate review queues. Professional approval remains blocked.">
+        <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {([
+            ["pending_doctor_verifications","Doctor applications"],
+            ["pending_lab_verifications","Laboratory applications"],
+            ["pending_branch_verifications","Branch applications"],
+            ["qualification_review_required","Doctor evidence or review due"],
+            ["unresolved_clinical_exceptions","Open safety reviews"],
+            ["pending_report_corrections","Open report changes"],
+            ["pending_privacy_requests","Privacy requests awaiting action"]
+          ] as const).map(([key,label]) => <div key={key} className="rounded-xl bg-slate-50 p-3">
+            <dt className="text-sm text-slate-700">{label}</dt>
+            <dd className="font-semibold text-slate-900">{data.counts[key] ?? "Unavailable"}</dd>
+          </div>)}
+        </dl>
+        <p className="mt-3 text-sm">Staff qualifications require separate branch review. Release authorization is blocked.</p>
+      </Card>
       <Card title="Infrastructure Status" subtitle="Honest runtime & blocked service state">
         <div className="grid gap-2 text-sm text-slate-700 sm:grid-cols-2">
           <div>PostgreSQL: <strong>{data.infrastructure.database_connected ? "CONNECTED" : "DEGRADED"}</strong></div>
@@ -123,15 +140,21 @@ function AdminSectionListPage({
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const [noteById, setNoteById] = useState<Record<string, string>>({});
+  const [reviewById, setReviewById] = useState<Record<string, string>>({});
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const pageSize = 20;
+  const pending = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const epoch = useRef(0);
 
   const load = useCallback(async () => {
+    const ticket = ++epoch.current;
     setLoading(true);
     setError(null);
     try {
       const res = await apiFetch<Record<string, unknown>>(endpoint);
+      if (ticket !== epoch.current) return;
       if (actionType === "aggregates") {
         const agg = res[dataKey];
         setAggregates(agg && typeof agg === "object" && !Array.isArray(agg) ? (agg as Record<string, unknown>) : {});
@@ -142,25 +165,45 @@ function AdminSectionListPage({
         setAggregates(null);
       }
     } catch (err) {
+      if (ticket !== epoch.current) return;
       setError(err instanceof Error ? err.message : `Failed to load ${title}.`);
     } finally {
-      setLoading(false);
+      if (ticket === epoch.current) setLoading(false);
     }
   }, [endpoint, dataKey, title, actionType]);
 
   useEffect(() => {
     void load();
+    return () => { ++epoch.current; };
   }, [load]);
 
   const submitDecision = async (_rowId: string, url: string, body: Record<string, unknown>, label: string) => {
+    if (pending.current) return;
+    const reason = noteById[_rowId]?.trim() || "";
+    if (reason.length < 5) {
+      setActionError("Enter a decision reason of at least five characters.");
+      return;
+    }
+    const target = rows.find(row => row.id === _rowId);
+    const who = String(target?.email ?? target?.laboratory_name ?? target?.full_name ?? target?.subject ?? _rowId);
+    if (!window.confirm([label, who, body.capability, reason].filter(Boolean).join("\n"))) return;
+    const ticket = epoch.current;
+    pending.current = true;
+    setSaving(true);
     setActionNotice(null);
     setActionError(null);
     try {
       await apiFetch(url, { method: "POST", body: JSON.stringify(body) });
+      if (ticket !== epoch.current) return;
+      setNoteById({});
+      setReviewById({});
       setActionNotice(`${label} recorded.`);
       await load();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : `${label} failed.`);
+    } finally {
+      pending.current = false;
+      setSaving(false);
     }
   };
 
@@ -206,7 +249,7 @@ function AdminSectionListPage({
         </div>
       </div>
       {actionNotice && <p className="mb-3 rounded bg-emerald-50 p-2 text-xs text-emerald-800">{actionNotice}</p>}
-      {actionError && <p className="mb-3 rounded bg-red-50 p-2 text-xs text-red-800">{actionError}</p>}
+      {actionError && <p role="alert" className="mb-3 rounded bg-red-50 p-2 text-xs text-red-800">{actionError}</p>}
 
       {pageRows.length === 0 ? (
         <EmptyState title={`No ${title}`} description="No records match the current filter." />
@@ -242,9 +285,10 @@ function AdminSectionListPage({
                 </dl>
 
                 {actionType && ["lab", "branch", "doctor", "user", "grant", "support", "privacy"].includes(actionType) && (
-                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
+                  <fieldset disabled={saving} className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
                     <input
                       type="text"
+                      aria-label="Decision or audit reason" maxLength={240}
                       placeholder="Decision / audit reason (min 5 chars)"
                       value={note}
                       onChange={(e) => setNoteById((prev) => ({ ...prev, [id]: e.target.value }))}
@@ -294,13 +338,28 @@ function AdminSectionListPage({
                       </>
                     )}
                     {actionType === "doctor" && (
-                      <button
-                        type="button"
-                        onClick={() => void submitDecision(id, endpoints.admin.decideDoctorApplication(id), { action: "VERIFIED", decision_note: note || "Verified NMC registration" }, "Verify Doctor")}
-                        className="rounded bg-[#0756B8] px-2.5 py-1 font-medium text-white"
-                      >
-                        Verify Doctor
-                      </button>
+                      <>
+                        {["PENDING", "INFO_REQUESTED", "SUSPENDED"].includes(String(row.status)) && (
+                          <>
+                            <label>Review due (local time)
+                              <input type="datetime-local" className="ml-2 rounded border p-1"
+                                value={reviewById[id] || ""}
+                                onChange={e => setReviewById({ ...reviewById, [id]: e.target.value })} />
+                            </label>
+                            <button type="button" className="rounded bg-[#0756B8] px-2.5 py-1 text-white"
+                              onClick={() => void submitDecision(id, endpoints.admin.decideDoctorApplication(id), {
+                                action: "VERIFIED", decision_note: note.trim(),
+                                review_due: reviewById[id] ? new Date(reviewById[id]).toISOString() : null
+                              }, "Verify Doctor")}>Verify Doctor</button>
+                            <button type="button" className="rounded border px-2.5 py-1"
+                              onClick={() => void submitDecision(id, endpoints.admin.decideDoctorApplication(id),
+                                { action: "REJECTED", decision_note: note.trim() }, "Reject Doctor")}>Reject</button>
+                          </>
+                        )}
+                        {row.status === "VERIFIED" && <button type="button" className="rounded border px-2.5 py-1"
+                          onClick={() => void submitDecision(id, endpoints.admin.decideDoctorApplication(id),
+                            { action: "SUSPENDED", decision_note: note.trim() }, "Suspend Doctor")}>Suspend Doctor</button>}
+                      </>
                     )}
                     {actionType === "user" && (
                       <>
@@ -320,6 +379,34 @@ function AdminSectionListPage({
                         </button>
                       </>
                     )}
+                    {actionType === "user" && row.is_platform_admin === true && row.is_active === true && (
+                      <form className="flex flex-wrap gap-2" onSubmit={event => {
+                        event.preventDefault();
+                        const capability = String(new FormData(event.currentTarget).get("capability"));
+                        void submitDecision(id, endpoints.admin.grants,
+                          { user_id: id, capability, reason: note.trim() }, "Grant capability");
+                      }}>
+                        <select aria-label="Administrative capability" required name="capability" defaultValue="">
+                          <option value="" disabled>Choose capability</option>
+                          {["PLATFORM_OVERVIEW",
+                            "LAB_VERIFICATION",
+                            "BRANCH_VERIFICATION",
+                            "DOCTOR_VERIFICATION",
+                            "USER_MANAGEMENT",
+                            "FINANCE_OVERSIGHT",
+                            "SUPPORT_OPERATIONS",
+                            "PRIVACY_GOVERNANCE",
+                            "SECURITY_OPERATIONS",
+                            "AUDIT_REVIEW",
+                            "SYSTEM_HEALTH",
+                            "FEATURE_FLAGS",].map(c => <option key={c} value={c}>{c.replace(/_/g," ")}</option>)}
+                        </select>
+                        <button disabled={saving || note.trim().length < 5}
+                          className="rounded border border-slate-400 px-2 py-1 disabled:opacity-50">
+                          Grant capability
+                        </button>
+                      </form>
+                    )}
                     {actionType === "grant" && row.revoked_at == null && (
                       <button
                         type="button"
@@ -338,16 +425,24 @@ function AdminSectionListPage({
                         Resolve
                       </button>
                     )}
-                    {actionType === "privacy" && (
+                    {actionType === "privacy" && row.status === "PENDING" && (
                       <button
                         type="button"
-                        onClick={() => void submitDecision(id, endpoints.admin.decidePrivacyRequest(id), { status: "APPROVED", decision_note: note || "Privacy governance approved" }, "Approve Privacy Request")}
+                        onClick={() => void submitDecision(id, endpoints.admin.decidePrivacyRequest(id), { status: "APPROVED", decision_note: note.trim() }, "Approve Privacy Request")}
                         className="rounded bg-[#0756B8] px-2.5 py-1 font-medium text-white"
                       >
                         Approve Request
                       </button>
                     )}
-                  </div>
+                    {actionType === "privacy" && row.status === "APPROVED" &&
+                      <button type="button" className="rounded border px-2.5 py-1"
+                        onClick={() => void submitDecision(id, endpoints.admin.decidePrivacyRequest(id),
+                          { status: "COMPLETED", decision_note: note.trim() }, "Record fulfillment")}>Record fulfillment</button>}
+                    {actionType === "privacy" && ["PENDING","APPROVED"].includes(String(row.status)) &&
+                      <button type="button" className="rounded border px-2.5 py-1"
+                        onClick={() => void submitDecision(id, endpoints.admin.decidePrivacyRequest(id),
+                          { status: "REJECTED", decision_note: note.trim() }, "Reject Privacy Request")}>Reject</button>}
+                  </fieldset>
                 )}
               </div>
             );
@@ -381,6 +476,7 @@ export function AdminPortal() {
               title="Laboratory Verification Applications"
               endpoint={endpoints.admin.labApplications}
               dataKey="applications"
+              key="lab"
               actionType="lab"
             />
           }
@@ -392,6 +488,7 @@ export function AdminPortal() {
               title="Doctor Verification Applications"
               endpoint={endpoints.admin.doctorApplications}
               dataKey="applications"
+              key="doctor"
               actionType="doctor"
             />
           }
@@ -403,6 +500,7 @@ export function AdminPortal() {
               title="Account Administration"
               endpoint={endpoints.admin.users}
               dataKey="users"
+              key="user"
               actionType="user"
             />
           }
@@ -425,6 +523,7 @@ export function AdminPortal() {
               title="Branch Verification Queue"
               endpoint={endpoints.admin.branchApplications}
               dataKey="applications"
+              key="branch"
               actionType="branch"
             />
           }
@@ -436,6 +535,7 @@ export function AdminPortal() {
               title="Administrative Capability Grants"
               endpoint={endpoints.admin.grants}
               dataKey="grants"
+              key="grant"
               actionType="grant"
             />
           }
@@ -447,6 +547,7 @@ export function AdminPortal() {
               title="Support Tickets"
               endpoint={endpoints.admin.supportTickets}
               dataKey="tickets"
+              key="support"
               actionType="support"
             />
           }
@@ -458,6 +559,7 @@ export function AdminPortal() {
               title="Privacy Governance Queue"
               endpoint={endpoints.admin.privacyRequests}
               dataKey="requests"
+              key="privacy"
               actionType="privacy"
             />
           }

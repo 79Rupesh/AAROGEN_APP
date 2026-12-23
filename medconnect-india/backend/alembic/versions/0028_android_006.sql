@@ -1,46 +1,122 @@
 -- ANDROID-006. Only the isolated booking session enables producers.
 CREATE SCHEMA mobile_notice;
+
 REVOKE ALL ON SCHEMA mobile_notice FROM PUBLIC;
+
 GRANT USAGE ON SCHEMA mobile_notice TO medconnect_app_user;
+
 CREATE TABLE mobile_notice.preference (
- owner uuid PRIMARY KEY REFERENCES public.users(id), push boolean NOT NULL DEFAULT false,
- sms boolean NOT NULL DEFAULT false, email boolean NOT NULL DEFAULT false, booking boolean NOT NULL DEFAULT true,
- appointments boolean NOT NULL DEFAULT true, operations boolean NOT NULL DEFAULT true,
- reminders boolean NOT NULL DEFAULT true, language text NOT NULL DEFAULT 'en' CHECK(language IN ('en','hi')),
- updated_at timestamptz NOT NULL DEFAULT now()
+    owner uuid PRIMARY KEY REFERENCES public.users (id),
+    push boolean NOT NULL DEFAULT false,
+    sms boolean NOT NULL DEFAULT false,
+    email boolean NOT NULL DEFAULT false,
+    booking boolean NOT NULL DEFAULT true,
+    appointments boolean NOT NULL DEFAULT true,
+    operations boolean NOT NULL DEFAULT true,
+    reminders boolean NOT NULL DEFAULT true,
+    language text NOT NULL DEFAULT 'en' CHECK (language IN ('en', 'hi')),
+    updated_at timestamptz NOT NULL DEFAULT now ()
 );
+
 CREATE TABLE mobile_notice.device (
- installation uuid PRIMARY KEY, owner uuid NOT NULL REFERENCES public.users(id),
- sid uuid NOT NULL REFERENCES public.user_sessions(id) ON DELETE CASCADE,
- digest text UNIQUE NOT NULL, sealed jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
+    installation uuid PRIMARY KEY,
+    owner uuid NOT NULL REFERENCES public.users (id),
+    sid uuid NOT NULL REFERENCES public.user_sessions (id) ON DELETE CASCADE,
+    digest text UNIQUE NOT NULL,
+    sealed jsonb NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now ()
 );
-CREATE INDEX mobile_device_active ON mobile_notice.device(owner,sid);
+
+CREATE INDEX mobile_device_active ON mobile_notice.device (owner, sid);
+
 CREATE TABLE mobile_notice.inbox (
- id uuid PRIMARY KEY DEFAULT gen_random_uuid(), event_key text NOT NULL,
- owner uuid NOT NULL REFERENCES public.users(id), workspace text NOT NULL,
- lab uuid REFERENCES public.laboratories(id), site uuid,
- patient uuid REFERENCES public.global_patients(id), permission uuid REFERENCES public.consent_grants(id),
- resource uuid NOT NULL, kind text NOT NULL, category text NOT NULL,
- route text NOT NULL CHECK(route IN ('bookings','appointments','reports','consents','prescriptions','work')),
- created_at timestamptz NOT NULL DEFAULT clock_timestamp(), due timestamptz NOT NULL DEFAULT clock_timestamp(),
- expires timestamptz, closed boolean NOT NULL DEFAULT false, read_at timestamptz,
- UNIQUE(owner,workspace,event_key), FOREIGN KEY(lab,site) REFERENCES branch_sandbox.laboratory_branches(laboratory_id,id)
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid (),
+    event_key text NOT NULL,
+    owner uuid NOT NULL REFERENCES public.users (id),
+    workspace text NOT NULL,
+    lab uuid REFERENCES public.laboratories (id),
+    site uuid,
+    patient uuid REFERENCES public.global_patients (id),
+    permission uuid REFERENCES public.consent_grants (id),
+    resource uuid NOT NULL,
+    kind text NOT NULL,
+    category text NOT NULL,
+    route text NOT NULL CHECK (
+        route IN (
+            'bookings',
+            'appointments',
+            'reports',
+            'consents',
+            'prescriptions',
+            'work'
+        )
+    ),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp (),
+    due timestamptz NOT NULL DEFAULT clock_timestamp (),
+    expires timestamptz,
+    closed boolean NOT NULL DEFAULT false,
+    read_at timestamptz,
+    UNIQUE (owner, workspace, event_key),
+    FOREIGN KEY (lab, site) REFERENCES branch_sandbox.laboratory_branches (laboratory_id, id)
 );
-CREATE INDEX inbox_scope ON mobile_notice.inbox(owner,workspace,lab,site,due DESC,id);
-CREATE INDEX inbox_schedule ON mobile_notice.inbox(resource,kind) WHERE NOT closed;
+
+CREATE INDEX inbox_scope ON mobile_notice.inbox (
+    owner,
+    workspace,
+    lab,
+    site,
+    due DESC,
+    id
+);
+
+CREATE INDEX inbox_schedule ON mobile_notice.inbox (resource, kind)
+WHERE
+    NOT closed;
+
 CREATE TABLE mobile_notice.outbox (
- id uuid PRIMARY KEY DEFAULT gen_random_uuid(), notice uuid NOT NULL REFERENCES mobile_notice.inbox(id),
- channel text NOT NULL CHECK(channel IN ('push','sms','email')), device uuid,
- state text NOT NULL DEFAULT 'QUEUED' CHECK(state IN ('QUEUED','PROCESSING','PROVIDER_ACCEPTED','DELIVERED','FAILED','EXPIRED','DEAD_LETTER')),
- runs integer NOT NULL DEFAULT 0, available timestamptz NOT NULL, deadline timestamptz NOT NULL,
- lease uuid, provider_id text UNIQUE, UNIQUE NULLS NOT DISTINCT(notice,channel,device)
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid (),
+    notice uuid NOT NULL REFERENCES mobile_notice.inbox (id),
+    channel text NOT NULL CHECK (
+        channel IN ('push', 'sms', 'email')
+    ),
+    device uuid,
+    state text NOT NULL DEFAULT 'QUEUED' CHECK (
+        state IN (
+            'QUEUED',
+            'PROCESSING',
+            'PROVIDER_ACCEPTED',
+            'DELIVERED',
+            'FAILED',
+            'EXPIRED',
+            'DEAD_LETTER'
+        )
+    ),
+    runs integer NOT NULL DEFAULT 0,
+    available timestamptz NOT NULL,
+    deadline timestamptz NOT NULL,
+    lease uuid,
+    provider_id text UNIQUE,
+    UNIQUE NULLS NOT DISTINCT (notice, channel, device)
 );
-CREATE INDEX mobile_due ON mobile_notice.outbox(available,id) WHERE state IN ('QUEUED','FAILED','PROCESSING');
+
+CREATE INDEX mobile_due ON mobile_notice.outbox (available, id)
+WHERE
+    state IN (
+        'QUEUED',
+        'FAILED',
+        'PROCESSING'
+    );
+
 CREATE TABLE mobile_notice.attempt (
- job uuid REFERENCES mobile_notice.outbox(id), run integer NOT NULL, lease uuid UNIQUE NOT NULL,
- began timestamptz NOT NULL DEFAULT clock_timestamp(), finished timestamptz, outcome text,
- PRIMARY KEY(job,run)
+    job uuid REFERENCES mobile_notice.outbox (id),
+    run integer NOT NULL,
+    lease uuid UNIQUE NOT NULL,
+    began timestamptz NOT NULL DEFAULT clock_timestamp (),
+    finished timestamptz,
+    outcome text,
+    PRIMARY KEY (job, run)
 );
+
 DO $$ DECLARE t text; BEGIN
  FOREACH t IN ARRAY ARRAY['preference','device','inbox','outbox','attempt'] LOOP
   EXECUTE format('ALTER TABLE mobile_notice.%I ENABLE ROW LEVEL SECURITY',t);
@@ -56,19 +132,34 @@ CREATE FUNCTION mobile_notice.actor() RETURNS uuid LANGUAGE sql STABLE SET searc
  AND s.id=nullif(current_setting('app.session_id',true),'')::uuid
  AND u.id=nullif(current_setting('app.actor_id',true),'')::uuid
 $$;
-CREATE POLICY personal ON mobile_notice.preference TO medconnect_app_user
- USING(owner=mobile_notice.actor()) WITH CHECK(owner=mobile_notice.actor());
-GRANT SELECT,INSERT,UPDATE ON mobile_notice.preference TO medconnect_app_user;
+
+CREATE POLICY personal ON mobile_notice.preference TO medconnect_app_user USING (
+    owner = mobile_notice.actor ()
+)
+WITH
+    CHECK (
+        owner = mobile_notice.actor ()
+    );
+
+GRANT
+SELECT, INSERT,
+UPDATE ON mobile_notice.preference TO medconnect_app_user;
+
 CREATE POLICY owned_device ON mobile_notice.device TO medconnect_app_user
  USING(owner=mobile_notice.actor() AND sid=nullif(current_setting('app.session_id',true),'')::uuid)
  WITH CHECK(owner=mobile_notice.actor() AND sid=nullif(current_setting('app.session_id',true),'')::uuid);
-GRANT INSERT,DELETE,UPDATE,SELECT ON mobile_notice.device TO medconnect_app_user;
+
+GRANT INSERT,
+DELETE,
+UPDATE,
+SELECT ON mobile_notice.device TO medconnect_app_user;
 
 CREATE FUNCTION mobile_notice.logout() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
  DELETE FROM mobile_notice.device WHERE sid=NEW.id;
  RETURN NEW;
 END $$;
+
 CREATE TRIGGER mobile_logout AFTER UPDATE OF is_revoked ON public.user_sessions
  FOR EACH ROW WHEN (NEW.is_revoked) EXECUTE FUNCTION mobile_notice.logout();
 
@@ -115,6 +206,7 @@ BEGIN
  PERFORM set_config('app.current_tenant_id',coalesce(prior,''),true);
  RETURN ok;
 END $$;
+
 CREATE FUNCTION mobile_notice.check_owner(n mobile_notice.inbox) RETURNS boolean
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
@@ -137,6 +229,7 @@ BEGIN
  END IF;
  RETURN mobile_notice.assigned(n.owner,n.workspace,n.lab,n.site,n.resource);
 END $$;
+
 CREATE FUNCTION mobile_notice.eligible(n mobile_notice.inbox) RETURNS boolean
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE prior text:=current_setting('app.current_tenant_id',true); ok boolean;
@@ -145,6 +238,7 @@ BEGIN
  PERFORM set_config('app.current_tenant_id',coalesce(prior,''),true);
  RETURN ok;
 END $$;
+
 CREATE FUNCTION mobile_notice.can_read(ref uuid) RETURNS boolean
  LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
  SELECT EXISTS(SELECT FROM mobile_notice.inbox n WHERE n.id=ref AND n.owner=mobile_notice.actor()
@@ -153,9 +247,21 @@ CREATE FUNCTION mobile_notice.can_read(ref uuid) RETURNS boolean
    AND (n.workspace='OWNER' OR n.site=nullif(current_setting('app.mobile_site',true),'')::uuid)))
    AND mobile_notice.eligible(n))
 $$;
-CREATE POLICY own_notices ON mobile_notice.inbox TO medconnect_app_user
- USING(owner=mobile_notice.actor() AND mobile_notice.can_read(id)) WITH CHECK(owner=mobile_notice.actor());
-GRANT SELECT(id,owner,workspace,site,lab,kind,category,route,created_at,due,read_at,resource),UPDATE(read_at) ON mobile_notice.inbox TO medconnect_app_user;
+
+CREATE POLICY own_notices ON mobile_notice.inbox TO medconnect_app_user USING (
+    owner = mobile_notice.actor ()
+    AND mobile_notice.can_read (id)
+)
+WITH
+    CHECK (
+        owner = mobile_notice.actor ()
+    );
+
+GRANT
+SELECT (
+        id, owner, workspace, site, lab, kind, category, route, created_at, due, read_at, resource
+    ),
+UPDATE (read_at) ON mobile_notice.inbox TO medconnect_app_user;
 
 CREATE POLICY mobile_visits ON booking_sandbox.home_visit FOR SELECT TO CURRENT_USER
  USING(lab=nullif(current_setting('app.current_tenant_id',true),'')::uuid);
@@ -322,6 +428,7 @@ BEGIN
  END IF;
  RETURN NEW;
 END $$;
+
 CREATE FUNCTION mobile_notice.take() RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE j mobile_notice.outbox; n mobile_notice.inbox; pref mobile_notice.preference; d mobile_notice.device; valid boolean;
 BEGIN
@@ -379,11 +486,16 @@ BEGIN
  UPDATE mobile_notice.attempt SET finished=clock_timestamp(),outcome=result WHERE lease=ticket;
  RETURN true;
 END $$;
+
 CREATE FUNCTION mobile_notice.confirm_receipt(provider text) RETURNS boolean
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
  UPDATE mobile_notice.outbox SET state='DELIVERED' WHERE provider_id=provider AND state='PROVIDER_ACCEPTED';
  RETURN FOUND;
 END $$;
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA mobile_notice FROM PUBLIC,medconnect_app_user;
-GRANT EXECUTE ON FUNCTION mobile_notice.actor(),mobile_notice.can_read(uuid) TO medconnect_app_user;
+
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA mobile_notice
+FROM PUBLIC, medconnect_app_user;
+
+GRANT EXECUTE ON FUNCTION mobile_notice.actor (),
+mobile_notice.can_read (uuid) TO medconnect_app_user;

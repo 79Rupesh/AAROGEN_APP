@@ -1,7 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
-  ...(process.env.NEXT_DIST_DIR === '.next-bifix' ? { experimental: { cpus: 1 } } : {}),
+  experimental: { cpus: 1 },
+  productionBrowserSourceMaps: false,
   distDir: process.env.NEXT_DIST_DIR || '.next',
   reactStrictMode: true,
   poweredByHeader: false,
@@ -12,8 +13,15 @@ const nextConfig = {
     // Browser requests stay on the frontend origin.  This is essential when a
     // developer opens the app through a LAN address: 127.0.0.1 would otherwise
     // mean the visitor's computer, not the machine hosting the API.
-    const backend = (process.env.API_INTERNAL_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
-    return [{ source: "/api/v1/:path*", destination: `${backend}/api/v1/:path*` }];
+    const dev = process.env.NODE_ENV === "development";
+    const backend = process.env.API_INTERNAL_URL || (dev ? "http://127.0.0.1:8000" : "http://backend:8000");
+    const origin = new URL(backend);
+    if (origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash ||
+        (!dev && origin.origin !== "http://backend:8000") ||
+        !["http:", "https:"].includes(origin.protocol)) {
+      throw new Error("Unapproved API origin for this build");
+    }
+    return [{ source: "/api/v1/:path*", destination: `${origin.origin}/api/v1/:path*` }];
   },
   async headers() {
     return [

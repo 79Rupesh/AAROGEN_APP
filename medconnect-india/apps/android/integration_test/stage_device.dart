@@ -29,7 +29,7 @@ void main() {
   final nonce = data['nonce'] as String;
   final phase = data['phase'] as String;
   if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(nonce) ||
-      !const {'reserve', 'review'}.contains(phase)) {
+      !const {'reserve', 'review', 'pending', 'recover', 'receipt'}.contains(phase)) {
     throw StateError('TEST ONLY invalid stage');
   }
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -39,7 +39,7 @@ void main() {
     result.writeAsStringSync('$nonce $status', flush: true);
     result.renameSync('$base/result-$nonce');
   });
-  if (phase == 'reserve') {
+  if (phase != 'review') {
     booking.main();
   } else {
     review.main();

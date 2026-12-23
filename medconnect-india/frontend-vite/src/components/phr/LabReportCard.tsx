@@ -25,7 +25,7 @@ export function LabReportCard({ report, onDownload }: LabReportCardProps) {
       <div className="space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="text-sm font-semibold text-aarogen-navy">{title}</h3>
-          <VerificationStatusBadge status={report.verification_status ?? "VERIFIED"} />
+          <VerificationStatusBadge status={report.verification_status} />
           {isEncrypted && (
             <StatusBadge tone="info">
               <FileLock2 className="h-3 w-3" aria-hidden="true" />

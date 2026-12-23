@@ -220,6 +220,16 @@ async def test_admin_001_mfa_isolation_verification_support_privacy_and_audit(cl
         headers=adm_h,
     )
     assert priv_dec.status_code == 200
+    decision = f"/api/v1/admin/privacy/requests/{priv.json()['id']}/decide"
+    close = {"status":"COMPLETED","decision_note":"TEST ONLY review completed"}
+    assert (await client.post(decision, headers=doc_h, json=close)).status_code == 403
+    assert (await client.post(decision, headers=adm_h, json=close)).status_code == 200
+    assert (await client.post(decision, headers=adm_h, json=close)).status_code == 409
+    for kind in ("DUPLICATE_IDENTITY","GRIEVANCE","DELETION"):
+        receipt = await client.post("/api/v1/admin/privacy/requests", headers=pat_h,
+                                    json={"request_type":kind,"reason":"TEST ONLY independent review"})
+        assert receipt.status_code == 200
+        assert receipt.json()["status"] == "PENDING"
 
     # 6. User suspension revokes live session immediately
     susp = await client.post(

@@ -78,11 +78,20 @@ def test_malformed_provider_reply_closed_and_redacted(isolated, caplog):
     lease = str(uuid4())
     job = dict(job=str(uuid4()), channel="email", target=str(uuid4()), ref=str(uuid4()),
                language="hi", lease=lease)
-    db.execute.return_value.fetchone.return_value = [job]
     for bad in (None, Receipt("PROVIDER_ACCEPTED", "TEST ONLY sensitive"),
                 Receipt("FAILED","TEST ONLY sensitive"), TimeoutError("TEST ONLY sensitive")):
+        # Claim, lease-bound authorization, completion each have different rows.
+        db.execute.return_value.fetchone.side_effect = [(job,), (True,), (True,)]
+        sender.submit.reset_mock()
         sender.submit.side_effect = bad if isinstance(bad, Exception) else None
         sender.submit.return_value = bad
-        run_once(db, sender)
+        assert run_once(db, sender)
+        sender.submit.assert_called_once()
         assert db.execute.call_args.args[1] == (lease, "FAILED", None)
     assert "TEST ONLY sensitive" not in caplog.text
+    for denied in ((False,), (None,), (job,), None):
+        sender.submit.reset_mock()
+        db.execute.return_value.fetchone.side_effect = [(job,), denied, (True,)]
+        assert run_once(db, sender)
+        sender.submit.assert_not_called()
+        assert db.execute.call_args.args[1] == (lease, "PERMANENT_FAILURE", None)

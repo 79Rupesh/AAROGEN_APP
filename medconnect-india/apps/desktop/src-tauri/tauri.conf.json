@@ -1,6 +1,6 @@
 {
   "productName": "AAROGEN Desktop Test",
-  "version": "0.4.2",
+  "version": "0.4.8",
   "identifier": "in.aarogen.desktop.test",
   "build": {
     "beforeBuildCommand": "npm run build",

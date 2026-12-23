@@ -698,7 +698,10 @@ def test_production_router_and_metadata_exclude_sandbox():
 
     paths = app.openapi()["paths"]
     assert "/api/v1/auth/me" in paths
-    assert not any("/sandbox" in path or "/branches/" in path for path in paths)
+    assert not any(
+        "/sandbox" in path or ("/branches/" in path and not path.startswith("/api/v1/admin/branches/"))
+        for path in paths
+    )
     assert all(
         table.schema != "branch_sandbox" for table in Base.metadata.tables.values()
     )

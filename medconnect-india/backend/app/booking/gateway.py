@@ -10,9 +10,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy.exc import IntegrityError
 
 from aarogen_gateway.delivery import Scope, content, signed
-from aarogen_gateway.protocol import CODE, SERIAL, UNIT, parse
+from aarogen_gateway.protocol import CODE, SERIAL, UNIT, ImportedObservation, parse
 from app.core.config import settings
 from app.core.database import set_tenant_context
 from app.schemas.diagnostic import MachineResultIngest
@@ -34,8 +35,11 @@ class Key(Input):
 
 
 class Enrollment(Key):
-    profile: Literal["ASTM-TEST-1","HL7-TEST-1"]
+    profile: Literal["ASTM-TEST-1","HL7-TEST-1","ASTM-TEST-2","HL7-TEST-2"]
     serial: str = Field(pattern=f"^{SERIAL}$")
+    display_name: str | None = Field(default=None,pattern=r"^TEST ONLY [A-Za-z0-9][A-Za-z0-9 ._-]{0,53}$")
+    manufacturer: str | None = Field(default=None,pattern=r"^TEST ONLY [A-Za-z0-9][A-Za-z0-9 ._-]{0,53}$")
+    model: str | None = Field(default=None,pattern=r"^TEST ONLY [A-Za-z0-9][A-Za-z0-9 ._-]{0,53}$")
 
 
 class Mapping(Input):
@@ -82,7 +86,8 @@ async def event(db,kind,lab,site,actor=None,**details):
 
 async def device(db,machine):
     m=await one(db,"""SELECT * FROM gateway_test.machine WHERE id=:m AND binding_live
-                  AND revoked IS NULL AND expires>clock_timestamp()""",m=machine)
+                  AND revoked IS NULL AND expires>clock_timestamp()
+                  AND booking_sandbox.eligible(lab,site) FOR UPDATE""",m=machine)
     if not m:
         raise HTTPException(403,"Current device registration required")
     return m
@@ -92,9 +97,19 @@ async def check_key(db,data):
     public=bytes.fromhex(data.public)
     if not (time.time()<data.expires<=time.time()+86400) or len(set(public))<8:
         raise HTTPException(422,"TEST ONLY key or expiry invalid")
-    if await one(db,"SELECT id FROM gateway_test.machine WHERE verify_key=:v",v=public):
+    if await one(db,"SELECT credential FROM gateway_test.key_history WHERE fingerprint=sha256(:v)",v=public):
         raise HTTPException(409,"New machine key required")
     return public
+
+
+async def persist_credential(db, sql, **params):
+    try:
+        return await one(db, sql, **params)
+    except IntegrityError as exc:
+        await db.rollback()
+        if getattr(exc.orig,"sqlstate",None)=="23505":
+            raise HTTPException(409,"Registration unavailable") from None
+        raise
 
 
 @router.post("/register",status_code=201)
@@ -105,9 +120,11 @@ async def register(lab:UUID,site:UUID,user:Actor,db:DB,data:Enrollment):
             WHERE lab=:l AND site=:s AND serial=:a AND revoked_at IS NULL""", l=lab,s=site,a=data.serial):
         raise HTTPException(403,"Approved branch binding required")
     machine,cred=uuid4(),uuid4()
-    result=await one(db,"""INSERT INTO gateway_test.machine
-        (lab,site,id,serial,profile,registered_by,credential,verify_key,expires)
-        VALUES(:l,:s,:m,:a,:p,:u,:c,:v,to_timestamp(:t)) ON CONFLICT DO NOTHING RETURNING id,credential""",
+    result=await persist_credential(db,"""INSERT INTO gateway_test.machine
+        (lab,site,id,serial,profile,registered_by,credential,verify_key,expires,display_name,manufacturer,model)
+        VALUES(:l,:s,:m,:a,:p,:u,:c,:v,to_timestamp(:t),:label,:maker,:model)
+        ON CONFLICT DO NOTHING RETURNING id,credential""",
+        label=data.display_name,maker=data.manufacturer,model=data.model,
         l=lab,s=site,m=machine,a=data.serial,p=data.profile,u=user.id,c=cred,v=public,t=data.expires)
     if not result:
         raise HTTPException(409,"Registration unavailable")
@@ -122,7 +139,8 @@ async def rotate(lab:UUID,site:UUID,machine:UUID,user:Actor,db:DB,data:Key):
     await device(db,machine)
     public=await check_key(db,data)
     cred=uuid4()
-    await execute(db,"UPDATE gateway_test.machine SET credential=:c,verify_key=:v,expires=to_timestamp(:t) WHERE id=:m",
+    await persist_credential(db,"""UPDATE gateway_test.machine SET credential=:c,verify_key=:v,
+                  expires=to_timestamp(:t) WHERE id=:m RETURNING id""",
                   m=machine,c=cred,v=public,t=data.expires)
     await event(db,"ROTATED",lab,site,user.id,machine=machine,credential=cred)
     await db.commit()
@@ -183,31 +201,44 @@ async def match(db,m,frame):
         return "CONFLICT",[]
     slots=[]
     for reading in frame.readings:
-        rule=await one(db,"""SELECT a.* FROM gateway_test.mapping a JOIN test_catalog c
-            ON (c.tenant_id,c.code)=(a.lab,a.code) WHERE a.machine=:m AND a.external=:x
-            AND a.approved IS NOT NULL AND c.is_active AND c.reference_ranges->>'unit' IS NOT DISTINCT FROM a.unit
-            ORDER BY version DESC LIMIT 1""",m=m["id"],x=reading.code)
+        rule=await current_mapping(db,m["id"],reading.code)
         if not rule or rule["version"]!=frame.version:
             return "MAPPING",[]
         if reading.unit!=rule["unit"]:
             return "UNIT",[]
-        candidates=await rows(db,"""SELECT r.id,r.unit,r.clinical_value,r.status,s.status AS sample,f.stamp
+        candidates=await rows(db,"""SELECT r.id,r.unit,r.clinical_value,r.status,s.status AS sample,f.stamp,
+            o.id AS order_id,o.status AS order_status,r.raw_machine_value
             FROM gateway_test.receipt a JOIN test_results r ON (r.tenant_id,r.id)=(a.lab,a.result)
             JOIN samples s ON (s.tenant_id,s.id,s.order_id)=(r.tenant_id,r.sample_id,r.order_id)
             JOIN test_orders o ON (o.tenant_id,o.id)=(s.tenant_id,s.order_id)
             LEFT JOIN gateway_test.slot x ON x.result=r.id LEFT JOIN gateway_test.frame f ON f.id=x.frame
-            WHERE s.barcode=:b AND r.parameter_code=:c LIMIT 2""",b=frame.barcode,c=rule["code"])
+            WHERE a.lab=:l AND a.site=:s AND s.barcode=:b AND r.parameter_code=:c LIMIT 2""",
+            l=m["lab"],s=m["site"],b=frame.barcode,c=rule["code"])
         if len(candidates)!=1:
             return "SAMPLE_OR_ORDER",[]
         row=candidates[0]
+        if frame.order and frame.order!=row["order_id"]:
+            return "SAMPLE_OR_ORDER",[]
         if row["stamp"] is not None:
             return ("OUT_OF_ORDER" if row["stamp"]>frame.timestamp else "RESULT_CONFLICT"),[]
-        if row["sample"]!="RECEIVED_LAB" or row["status"]!="RAW_MACHINE_UNVERIFIED" or row["clinical_value"]!="PENDING":
+        if (row["order_status"] not in {"COLLECTED","PROCESSING"} or row["raw_machine_value"] is not None
+            or row["sample"]!="RECEIVED_LAB" or row["status"]!="RAW_MACHINE_UNVERIFIED" or row["clinical_value"]!="PENDING"):
             return "STATE",[]
         if row["unit"]!=reading.unit or any(slot[0]==row["id"] for slot in slots):
             return "AMBIGUOUS",[]
         slots.append((row["id"],reading.code,rule["code"]))
     return None,slots
+
+
+async def current_mapping(db,machine,external):
+    # Select the latest approval first. An inactive/latest incompatible
+    # catalog entry must never silently resurrect a superseded mapping.
+    return await one(db,"""SELECT a.* FROM (
+        SELECT * FROM gateway_test.mapping WHERE machine=:m AND external=:x AND approved IS NOT NULL
+        ORDER BY version DESC LIMIT 1) a JOIN test_catalog c
+        ON (c.tenant_id,c.code)=(a.lab,a.code)
+        WHERE c.is_active AND c.reference_ranges->>'unit' IS NOT DISTINCT FROM a.unit""",
+        m=machine,x=external)
 
 
 async def authenticate(db,request,lab,site,machine):
@@ -304,6 +335,14 @@ async def monitor(lab:UUID,site:UUID,user:Actor,db:DB):
         await quality.authority(db,lab,site,user,"OPERATE")
     await scope(db,site)
     machines=await rows(db,"""SELECT m.id,m.serial,m.profile,'SIMULATED' AS hardware,
+        coalesce(m.display_name,m.serial) AS display_name,m.manufacturer,m.model,
+        CASE WHEN NOT binding_live OR revoked IS NOT NULL OR expires<=now() THEN 'INACTIVE'
+             WHEN m.seen IS NULL THEN 'NO_CONTACT' ELSE 'LAST_CONTACT_RECORDED' END AS connection,
+        CASE WHEN count(*) FILTER(WHERE f.outcome='STAGED')>0 THEN 'TEST_ONLY_STAGED'
+             ELSE 'UNVERIFIED' END AS compatibility,
+        count(f.id) AS messages,max(f.received) FILTER(WHERE f.outcome='STAGED') AS last_accepted,
+        (SELECT x.reason FROM gateway_test.frame x WHERE x.machine=m.id AND x.reason IS NOT NULL
+          ORDER BY x.received DESC LIMIT 1) AS last_error,
         CASE WHEN NOT binding_live OR revoked IS NOT NULL THEN 'REVOKED' WHEN expires<=now() THEN 'EXPIRED'
              ELSE 'CONFIGURED' END AS status,m.seen,m.pending,m.failures,
         count(f.id) FILTER(WHERE outcome='STAGED') AS accepted,
@@ -316,7 +355,8 @@ async def monitor(lab:UUID,site:UUID,user:Actor,db:DB):
                   OVER(PARTITION BY a.machine,a.external) THEN 'APPROVED' ELSE 'SUPERSEDED' END AS status
         FROM gateway_test.mapping a JOIN gateway_test.machine m ON a.machine=m.id
         ORDER BY a.created DESC LIMIT 100""")
-    holds=await rows(db,"""SELECT f.id,m.serial,f.external,f.received,f.version,f.reason,f.duplicates,
+    holds=await rows(db,"""SELECT f.id,f.site,m.serial,f.external,f.received,f.version,f.reason,f.duplicates,
+        CASE WHEN f.reason IN ('MAPPING','UNIT') THEN 'REJECTED' ELSE 'NOT_CONFIRMED' END AS mapping_status,
         CASE WHEN f.decided IS NULL THEN 'QUARANTINED' ELSE 'DISMISSED' END AS status
         FROM gateway_test.frame f JOIN gateway_test.machine m ON m.id=f.machine
         WHERE outcome='QUARANTINED' ORDER BY f.decided NULLS FIRST,f.received DESC LIMIT 100""")
@@ -341,6 +381,8 @@ async def staged(db,row):
     blob=row["source"]
     frame=parse(protect().decrypt(blob[:12],blob[12:],aad(row["lab"],row["site"],row["machine"],row["id"],row["digest"])))
     read=next(r for r in frame.readings if r.code==row["test"])
+    if frame.digest!=row["digest"] or frame.external!=row["external"] or row["version"]!=frame.version:
+        raise HTTPException(409,"Staging provenance unavailable")
     return frame,read
 
 
@@ -358,8 +400,22 @@ async def worklist(lab:UUID,site:UUID,user:Actor,db:DB):
         for row in await rows(db,SLOTS+" AND x.result=ANY(CAST(:ids AS uuid[]))",ids=list(tasks)):
             frame,read=await staged(db,row)
             task=tasks[row["result"]]
-            incoming.append(dict(id=row["result"],barcode=frame.barcode,serial=frame.serial,external=frame.external,
-                code=row["code"],version=frame.version,source_code=read.code,observed=read.raw,unit=read.unit,
+            # Recollection can reassign a pending result ID to a new sample.
+            # Never show the previous sample's reading against its replacement.
+            if (task["barcode"] != frame.barcode or (frame.order and frame.order != task["order_id"])
+                    or task["parameter_code"] != row["code"]
+                    or (not row["entered"] and task["sample_status"] != "RECEIVED_LAB")):
+                continue
+            source=ImportedObservation(row["machine"],frame.serial,lab,site,frame.barcode,task["order_id"],
+                row["result"],read,row["code"],frame.external,frame.digest,frame.timestamp,
+                int(row["received"].timestamp()),frame.version,task["result_status"])
+            rule=await current_mapping(db,source.gateway,read.code)
+            mapped=bool(rule and rule["version"]==source.mapping_version and rule["unit"]==read.unit
+                        and rule["code"]==source.mapped_code)
+            incoming.append(dict(id=source.result,barcode=source.sample,serial=source.device,external=source.message,
+                order_id=source.order,source_time=source.source_time,profile=frame.profile,source_status=read.source_status,
+                mapping_status="APPROVED" if mapped else "STALE",quarantine="NOT_HELD",
+                code=source.mapped_code,version=source.mapping_version,source_code=read.code,observed=read.raw,unit=read.unit,
                 received=row["received"],duplicates=row["duplicates"],qc=task["qc_outcome"],review=task["result_status"],
                 status="ENTERED" if row["entered"] else "STAGED"))
     await event(db,"WORKLIST",lab,site,user.id)
@@ -378,13 +434,14 @@ async def enter(lab:UUID,site:UUID,result:UUID,user:Actor,db:DB):
     frame,read=await staged(db,row)
     entries=await bench.assigned_sample(db,lab,site,user,frame.barcode)
     task=next((t for t in entries if t["result_id"]==result and t["parameter_code"]==row["code"]),None)
-    rule=await one(db,"""SELECT version,code,unit FROM gateway_test.mapping WHERE machine=:m AND
-               external=:x AND approved IS NOT NULL ORDER BY version DESC LIMIT 1""",m=m["id"],x=read.code)
+    rule=await current_mapping(db,m["id"],read.code)
     if (not task or task["observed"] is not None or not rule or rule["version"]!=frame.version
+        or (frame.order and frame.order!=task["order_id"]) or frame.profile!=m["profile"]
         or rule["code"]!=row["code"] or rule["unit"]!=read.unit or read.unit!=task["unit"] or frame.serial!=m["serial"]):
         raise HTTPException(409,"Current association and empty result required")
-    await execute(db,"UPDATE gateway_test.slot SET entered=clock_timestamp(),technician=:u WHERE result=:r",
-                  u=user.id,r=result)
+    if not await one(db,"""UPDATE gateway_test.slot SET entered=clock_timestamp(),technician=:u
+            WHERE result=:r AND entered IS NULL RETURNING result""",u=user.id,r=result):
+        raise HTTPException(409,"Observation already entered")
     await event(db,"ENTERED",lab,site,user.id,frame=row["id"],result=result)
     data=MachineResultIngest(barcode=frame.barcode,parameter_code=row["code"],parameter_name=task["parameter_name"],
                   raw_value=read.raw,numeric_value=float(read.raw),unit=read.unit,analyzer_serial=frame.serial)

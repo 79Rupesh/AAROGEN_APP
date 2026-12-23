@@ -6,21 +6,33 @@ type Call=(op:string,args?:Record<string,unknown>,read?:boolean)=>void
 function Scanner({call,busy,hi,card}:{call:Call,busy:boolean,hi:boolean,card:boolean}){
   const last=useRef<{text:string,at:number}>({text:'',at:0})
   const [duplicate,setDuplicate]=useState(false)
+  const [invalid,setInvalid]=useState(false)
+  const input=useRef<HTMLInputElement>(null)
   const field=card?'pid':'barcode'
   const title=card?(hi?'हेल्थ आईडी या कार्ड QR':'Health ID or card QR'):(hi?'नमूना बारकोड':'Sample barcode')
   return <form data-op={card?'card':'scanSample'} className="panel inline" autoComplete="off" onSubmit={e=>{
     e.preventDefault()
     const value=String(new FormData(e.currentTarget).get(field)??'')
+    if(busy)return
     e.currentTarget.reset()
-    if(!value||busy)return
-    const at=Date.now()
+    input.current?.focus()
+    setInvalid(false)
+    if(!value)return
+    const at=performance.now()
     if(value===last.current.text && at-last.current.at<5000){setDuplicate(true);return}
     last.current={text:value,at}
     setDuplicate(false)
     call(card?'card':'scanSample',{[field]:value},true)
   }}>
-    <label>{title}<input name={field} required maxLength={513} autoCapitalize="off" spellCheck={false}/></label>
+    <label>{title}<input ref={input} name={field} required maxLength={card?513:15} autoCapitalize="off" spellCheck={false}
+      readOnly={busy} onPaste={e=>{
+        const text=e.clipboardData.getData('text')
+        if(text.length>(card?512:14)||/[\u0000-\u001f\u007f]/.test(text)){
+          e.preventDefault();e.currentTarget.value='';setInvalid(true);setDuplicate(false)
+        }
+      }}/></label>
     <button disabled={busy}>{hi?'पहचानें':'Resolve'}</button>
+    {invalid&&<span role="alert">{hi?'स्कैन मान्य नहीं है। दोबारा स्कैन करें।':'Invalid scan. Scan again.'}</span>}
     {duplicate&&<span role="status">{hi?'दोबारा स्कैन रोका गया':'Duplicate scan ignored'}</span>}
   </form>
 }
@@ -47,7 +59,9 @@ function PrintDesk({call,busy,data,hi}:{call:Call,busy:boolean,data:Data,hi:bool
           {hi?'पुनर्मुद्रण की पुष्टि':'Confirm reprint'}</label></div>
       <p>{hi?'पूर्वावलोकन के लिए दस्तावेज़ चुनें':'Choose a document to request a preview'}</p>
       <div className="inline">{values('samples').flatMap(r=>[button('LABEL',r.barcode),button('BARCODE',r.barcode)])}
+      {button('BOOKING',booking)}
       {button('INVOICE',values('order')[0]?.invoice_id)}
+      {values('refundProofs').map(r=>button('REFUND',r.id))}
       {values('receipts').map(r=>button('RECEIPT',r.id))}</div>
     </>}
   </section>
@@ -61,11 +75,11 @@ export function Operations({role,data,call,busy,hi}:{role:string,data:Data,call:
       e.preventDefault()
       const form=e.currentTarget
       const values=Object.fromEntries(new FormData(form))
-      if(['recordPayment','voidInvoice','correctionCreate'].includes(op))args={...args,request_id:crypto.randomUUID()}
+      if(busy)return
       form.reset()
       call(op,{...args,...values},read)
     }}>
-      {fields.map(([field,prompt,pattern])=><label key={field}>{prompt}<input required type={field==='password'?'password':'text'} name={field} maxLength={field==='health_id'?14:field==='reason'?255:128} pattern={pattern}/></label>)}
+      {fields.map(([field,prompt,pattern])=><label key={field}>{prompt}<input required={field!=='query'} type={field==='password'?'password':'text'} name={field} maxLength={field==='health_id'?14:field==='reason'?255:128} pattern={pattern}/></label>)}
       {op==='recordPayment'&&<select name="mode" aria-label="Payment mode">{['CASH','CARD','UPI'].map(m=><option key={m}>{m}</option>)}</select>}
       <button disabled={busy}>{title}</button>
     </form>
@@ -78,8 +92,14 @@ export function Operations({role,data,call,busy,hi}:{role:string,data:Data,call:
       <h3>TEST ONLY · {t('Analyzer management','एनालाइज़र प्रबंधन')}</h3>
       <p>{t('Simulators only. Pending and failures reflect the last queue snapshot before delivery.','केवल सिम्युलेटर। लंबित और असफल गणना पिछली डिलीवरी से पहले की है।')}</p>
       {act('gateway',t('Load gateway status','गेटवे स्थिति देखें'),{},[],true)}
-      {role==='TECHNICIAN'&&list('incoming').filter(r=>r.status==='STAGED').map(r=><fieldset key={String(r.id)}>
+      {list('machines').map(m=><p key={String(m.id)} data-device-state={m.status}>
+        <strong>{m.display_name}</strong> · {m.profile} · {m.connection} · {t('Credential','क्रेडेंशियल')} {m.status}<br/>
+        {t('Messages','संदेश')} {m.messages} · {t('Pending at send','भेजते समय लंबित')} {m.pending??'—'} · {t('Staged','समीक्षा के लिए')} {m.accepted} · {t('Quarantined','रोके गए')} {m.quarantined}<br/>
+        {t('Last accepted','पिछली स्वीकृति')} {m.last_accepted??'—'} · {t('Last rejection','पिछली अस्वीकृति')} {m.last_error??'—'}
+      </p>)}
+      {role==='TECHNICIAN'&&list('incoming').filter(r=>r.status==='STAGED').map(r=><fieldset key={String(r.id)} disabled={r.mapping_status!=='APPROVED'}>
         <legend>{r.serial} · {r.barcode} · {r.source_code} → {r.code} · v{r.version}</legend>
+        <p>{r.profile} · {r.mapping_status} · {r.review} · QC {r.qc??t('Pending','लंबित')}</p>
         <p>{r.observed} {r.unit} · {t('QC review required','QC समीक्षा आवश्यक')}</p>
         {act('gatewayEnter',t('Confirm staged observation','अवलोकन की पुष्टि करें'),{result_id:r.id})}
       </fieldset>)}
@@ -103,14 +123,14 @@ export function Operations({role,data,call,busy,hi}:{role:string,data:Data,call:
         <form data-op="financeRefundRequest" autoComplete="off" onSubmit={e=>{
           e.preventDefault()
           const fd=new FormData(e.currentTarget)
-          call('financeRefundRequest',{invoice_id:inv.id,payment_order_id:fd.get('payment_order_id'),amount:fd.get('amount'),reason:fd.get('reason'),request_id:crypto.randomUUID()},false)
+          call('financeRefundRequest',{invoice_id:inv.id,payment_order_id:fd.get('payment_order_id'),amount:fd.get('amount'),reason:fd.get('reason')},false)
           e.currentTarget.reset()
         }}>
           <select name="payment_order_id" aria-label="Payment order">
             {cap.map(p=><option key={String(p.id)} value={String(p.id)}>₹{String(p.amount)} · {String(p.provider_tx_ref??p.status)}</option>)}
           </select>
-          <input required name="amount" placeholder={t('Refund amount','रिफंड राशि')} pattern="[0-9]+([.][0-9]{1,2})?" />
-          <input required name="reason" placeholder={t('Reason','कारण')} maxLength={240} />
+          <input required name="amount" aria-label={t('Refund amount','रिफंड राशि')} placeholder={t('Refund amount','रिफंड राशि')} pattern="[0-9]+([.][0-9]{1,2})?" />
+          <input required name="reason" aria-label={t('Reason','कारण')} placeholder={t('Reason','कारण')} maxLength={240} />
           <button disabled={busy}>{t('Request refund','रिफंड अनुरोध')}</button>
         </form>
       </fieldset>

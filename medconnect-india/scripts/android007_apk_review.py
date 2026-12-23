@@ -22,7 +22,12 @@ def measure(path):
     perms = set(re.findall("uses-permission: name='([^']+)'",aapt("permissions")))
     if not package.startswith("package: name='com.aarogen.health'"):
         raise ValueError("Wrong application")
-    release = "application-debuggable" not in package
+    debuggable = "application-debuggable" in package
+    # Profile has debugger support, but must inherit the strict main network policy.
+    profile = path.name.endswith("app-profile.apk")
+    if path.name.endswith("app-release.apk"):
+        assert not debuggable
+    release = not debuggable
     assert not any(p.endswith(("ACCESS_FINE_LOCATION","ACCESS_COARSE_LOCATION","MANAGE_EXTERNAL_STORAGE")) for p in perms)
     assert re.search(r'android:allowBackup.*0x0\s',manifest)
     assert re.search(r'InboxEntryActivity[^\n]*\n\s*A: android:exported.*0x0\s',manifest)
@@ -37,9 +42,10 @@ def measure(path):
     assert compiled
     network = aapt("xmltree", compiled[1])
     assert re.search(r"base-config [^\n]*\s+A: cleartextTrafficPermitted=\(type 0x12\)0x0\b", network)
-    if release:
+    if release or profile:
         assert "0xffffffff" not in network and "domain-config" not in network
-        assert not re.search(r"android:debuggable.*0xffffffff", manifest)
+        if release:
+            assert not re.search(r"android:debuggable.*0xffffffff", manifest)
     else:
         assert set(re.findall(r'C: "([^"]+)"', network)) == {"10.0.2.2", "127.0.0.1", "localhost"}
         assert network.count("0xffffffff") == 1
@@ -75,7 +81,7 @@ def measure(path):
                 sizes[name.split('/')[-1]]+=entry.compress_size
             if 'kernel_blob.bin' in name:
                 sizes['debugKernel']+=entry.compress_size
-    print(path.name,package.splitlines()[0][:72],"release" if release else "debug",
+    print(path.name,package.splitlines()[0][:72],"profile" if profile else "release" if release else "debug",
           'min',re.search("sdkVersion:'([0-9]+)'",package)[1],
           path.stat().st_size, "private signatures",forbidden, "duplicates", duplicates)
     print("APK buckets and native subtotals",json.dumps(sizes,sort_keys=True))

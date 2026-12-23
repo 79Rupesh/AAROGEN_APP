@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { ErrorState, LoadingState } from "@/components/ui/States";
 import { MedicalTimeline } from "@/components/phr/MedicalTimeline";
-import { ApiError, apiFetch } from "@/lib/api/client";
+import { apiFetch, phrSandboxEnabled } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
 import type {
   ClinicalEntry,
@@ -15,6 +15,36 @@ import type {
 import { useAuth } from "@/lib/auth/AuthContext";
 
 const PAGE_SIZE = 6;
+
+interface TimelineEnvelope {
+  patient_id: string;
+  items: Array<{
+    record_id: string;
+    date: string;
+    category: TimelineCategory;
+    title: string;
+    verification_status?: MedicalTimelineItem["verification_status"];
+  }>;
+}
+
+async function loadPhr(subject: string): Promise<MedicalTimelineItem[]> {
+  const reply = await apiFetch<TimelineEnvelope | MedicalTimelineItem[]>(
+    endpoints.phrSandboxPlanned.timeline(encodeURIComponent(subject))
+  );
+  if (Array.isArray(reply)) return reply;
+  if (reply.patient_id !== subject || !Array.isArray(reply.items)) {
+    throw new Error("Unable to confirm the timeline subject.");
+  }
+  return reply.items.map(item => ({
+    id: item.record_id,
+    recorded_at: item.date,
+    source_type: "PHR",
+    source_name: "Personal health record",
+    category: item.category,
+    title: item.title,
+    verification_status: item.verification_status ?? "PENDING",
+  }));
+}
 
 const CATEGORY_OPTIONS: Array<{ value: TimelineCategory; label: string }> = [
   { value: "ALL", label: "All Categories" },
@@ -48,9 +78,9 @@ export function PatientTimelinePage() {
 
     try {
       const [phrRes, reportsRes, historyRes] = await Promise.allSettled([
-        user?.id
-          ? apiFetch<MedicalTimelineItem[]>(endpoints.phrSandboxPlanned.timeline(user.id))
-          : Promise.resolve([]),
+        phrSandboxEnabled && user?.global_patient_id
+          ? loadPhr(user.global_patient_id)
+          : Promise.resolve(null),
         apiFetch<PatientReportSummary[]>(endpoints.patients.reports),
         apiFetch<ClinicalEntry[]>(endpoints.patients.medicalHistory),
       ]);
@@ -59,11 +89,9 @@ export function PatientTimelinePage() {
 
       if (phrRes.status === "fulfilled" && Array.isArray(phrRes.value)) {
         merged.push(...phrRes.value);
-      } else if (
-        phrRes.status === "rejected" &&
-        phrRes.reason instanceof ApiError &&
-        (phrRes.reason.status === 404 || phrRes.reason.status === 501)
-      ) {
+      }
+      if (phrRes.status === "rejected" || !phrRes.value ||
+          reportsRes.status === "rejected" || historyRes.status === "rejected") {
         setSandboxNotice(true);
       }
 
@@ -78,8 +106,8 @@ export function PatientTimelinePage() {
               source_name: r.laboratory_name || "Diagnostic Laboratory",
               title: r.test_title || r.title || r.test_name || `Lab Report #${rid.slice(0, 8)}`,
               summary: r.lifecycle ? `V${r.version} · ${r.lifecycle}` : r.status,
-              recorded_at: r.reported_at || r.signed_at || r.created_at || new Date().toISOString(),
-              verification_status: r.verification_status ?? "VERIFIED",
+              recorded_at: r.reported_at || r.signed_at || r.created_at || "",
+              verification_status: r.verification_status ?? "PENDING",
             });
           }
         }
@@ -102,20 +130,25 @@ export function PatientTimelinePage() {
                 "Clinical Consultation",
               summary: c.details?.notes || c.details?.clinical_notes || c.clinical_notes || undefined,
               recorded_at: c.created_at,
-              verification_status: c.verification_status ?? "VERIFIED",
+              verification_status: c.verification_status ?? "PENDING",
             });
           }
         }
       }
 
-      merged.sort((a, b) => new Date(b.recorded_at).getTime() - new Date(a.recorded_at).getTime());
+      if (!merged.length && (reportsRes.status === "rejected" || historyRes.status === "rejected" ||
+          phrRes.status === "rejected")) {
+        setError("Could not load the complete medical timeline. Please retry.");
+      }
+      const sortTime = (item: MedicalTimelineItem) => Date.parse(item.recorded_at) || 0;
+      merged.sort((a, b) => sortTime(b) - sortTime(a));
       setItems(merged);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load medical timeline.");
     } finally {
       setLoading(false);
     }
-  }, [user?.id]);
+  }, [user?.global_patient_id]);
 
   useEffect(() => {
     void loadTimeline();
@@ -134,6 +167,7 @@ export function PatientTimelinePage() {
         if (!hay.includes(q)) return false;
       }
       const ts = new Date(item.recorded_at).getTime();
+      if ((dateFrom || dateTo) && !Number.isFinite(ts)) return false;
       if (dateFrom && ts < new Date(dateFrom).getTime()) return false;
       if (dateTo && ts > new Date(`${dateTo}T23:59:59`).getTime()) return false;
       return true;
@@ -154,8 +188,7 @@ export function PatientTimelinePage() {
     >
       {sandboxNotice && (
         <div className="mb-4 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">
-          PHR-001 `/phr/patients/{'{id}'}/timeline` is awaiting production router activation; showing
-          verified records from mounted `/patients/me/reports` and `/patients/me/medical-history`.
+          Some sources are unavailable. This timeline may be incomplete.
         </div>
       )}
 

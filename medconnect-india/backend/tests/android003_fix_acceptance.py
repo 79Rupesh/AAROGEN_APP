@@ -223,7 +223,8 @@ async def device(vault_env, prefix, flutter, defines_file, config_file, tag, fix
                 camera = re.search(rb"android\.permission\.CAMERA: granted=false, flags=\[([^]]*)\]", state)
                 if not camera or b"FIXED" in camera[1]:
                     raise RuntimeError("Camera test requires a promptable test-only Android installation")
-    process = subprocess.Popen(command, cwd=ROOT / "apps" / "android")
+    android = Path(os.environ.get("AAROGEN_TEST_ANDROID_ROOT") or ROOT / "apps" / "android")
+    process = subprocess.Popen(command, cwd=android)
     xml_path = f"/data/local/tmp/{tag}.xml"
     expired = False
     delivered = False

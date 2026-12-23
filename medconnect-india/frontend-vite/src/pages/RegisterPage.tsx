@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
+import { plausibleEmail } from "@/lib/auth/accountInput";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { getDefaultRouteForUser } from "@/lib/auth/navigation";
@@ -18,6 +19,7 @@ export function RegisterPage() {
   const [accountType, setAccountType] = useState<AccountType>("PATIENT");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const pending = useRef(false);
 
   if (isAuthenticated && user) {
     return <Navigate to={getDefaultRouteForUser(user)} replace />;
@@ -25,26 +27,41 @@ export function RegisterPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (pending.current) return;
     setError(null);
 
-    if (!fullName.trim() || !email.trim() || password.length < 8) {
-      setError("Please provide your full name, a valid email, and a password of at least 8 characters.");
+    if (!plausibleEmail(email)) {
+      setError("Enter a valid email address.");
       return;
     }
-
+    const length = Array.from(fullName.trim()).length;
+    if (length < 2 || length > 255) {
+      setError("Enter a full name of 2 to 255 characters.");
+      return;
+    }
+    if (Array.from(phone.trim()).length > 32) {
+      setError("Enter a phone number of up to 32 characters.");
+      return;
+    }
+    const passwordLength = Array.from(password).length;
+    if (passwordLength < 8 || passwordLength > 128) {
+      setError("Enter a password of 8 to 128 characters.");
+      return;
+    }
+    pending.current = true;
     setSubmitting(true);
-    const result = await register(email, password, fullName, phone, accountType);
-    setSubmitting(false);
-
-    if (!result.success) {
-      setError(result.error || "Registration failed.");
-      return;
-    }
-
-    if (result.user) {
-      navigate(getDefaultRouteForUser(result.user), { replace: true });
-    } else {
-      navigate("/login", { replace: true });
+    try {
+      const result = await register(email.trim(), password, fullName.trim(), phone.trim(), accountType);
+      if (!result.success) {
+        setError(result.error || "Registration failed.");
+        return;
+      }
+      navigate(result.user ? getDefaultRouteForUser(result.user) : "/login", { replace: true });
+    } catch {
+      setError("Registration could not be confirmed. Check your connection and sign in if already registered.");
+    } finally {
+      pending.current = false;
+      setSubmitting(false);
     }
   };
 

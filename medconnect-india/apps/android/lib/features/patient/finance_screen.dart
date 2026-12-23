@@ -304,6 +304,7 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
   List<RefundRecord> _refunds = const [];
   VerifiedReceipt? _receipt;
   bool _loading = true;
+  int _loadEpoch = 0;
   String? _busyId;
   String? _message;
   String? _error;
@@ -329,31 +330,33 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
   }
 
   Future<void> _load() async {
+    final epoch = ++_loadEpoch;
     setState(() {
       _loading = true;
       _error = null;
+      _receipt = null;
     });
     try {
-      final bills = await _repo.listBills();
-      List<PaymentOrderRecord> orders = const [];
-      List<RefundRecord> refunds = const [];
-      try {
-        orders = await _repo.listPaymentOrders();
-        refunds = await _repo.listRefunds();
-      } catch (_) {
-        // Older mock repositories may only implement listBills
-      }
-      if (!mounted) return;
+      final results = await Future.wait([
+        _repo.listBills(),
+        _repo.listPaymentOrders(),
+        _repo.listRefunds(),
+      ]);
+      if (!mounted || epoch != _loadEpoch) return;
       setState(() {
-        _bills = bills;
-        _paymentOrders = orders;
-        _refunds = refunds;
+        _bills = results[0] as List<PatientInvoice>;
+        _paymentOrders = results[1] as List<PaymentOrderRecord>;
+        _refunds = results[2] as List<RefundRecord>;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || epoch != _loadEpoch) return;
       setState(() {
-        _error = '$e';
+        _bills = const [];
+        _paymentOrders = const [];
+        _refunds = const [];
+        _refundTarget = null;
+        _error = 'Unable to refresh billing. Check your connection and retry.';
         _loading = false;
       });
     }
@@ -367,6 +370,8 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
       _paymentOrders = const [];
       _refunds = const [];
       _receipt = null;
+      _busyId = null;
+      _selectedOutcome = 'CAPTURED';
       _refundTarget = null;
       _attemptKeys.clear();
       _refundKeys.clear();
@@ -380,23 +385,52 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
 
   Future<void> _pay(PatientInvoice bill) async {
     if (_busyId != null) return;
+    final epoch = _loadEpoch;
     setState(() {
       _busyId = bill.id;
       _error = null;
       _message = null;
     });
     try {
-      final ikey = _attemptKeys.putIfAbsent(
-        bill.id,
-        () => 'mob-${bill.id}-${DateTime.now().millisecondsSinceEpoch}',
-      );
-      final status = await _repo.runSyntheticCheckout(
-        bill,
-        ikey,
-        simulatedOutcome: _selectedOutcome,
-      );
-      if (!mounted) return;
-      if (status == 'CAPTURED') {
+      PaymentOrderRecord? pendingOrder;
+      for (final po in _paymentOrders) {
+        if (po.invoiceId == bill.id &&
+            po.isPending) {
+          pendingOrder = po;
+          break;
+        }
+      }
+      if (pendingOrder == null) {
+        final latestOrders = await _repo.listPaymentOrders();
+        if (!mounted || epoch != _loadEpoch) return;
+        for (final po in latestOrders) {
+          if (po.invoiceId == bill.id &&
+              po.isPending) {
+            pendingOrder = po;
+            break;
+          }
+        }
+      }
+      final String status;
+      if (pendingOrder != null) {
+        status = await _repo.verifyPaymentOrder(
+          pendingOrder.id,
+          pendingOrder.laboratoryId,
+          _selectedOutcome,
+        );
+      } else {
+        final ikey = _attemptKeys.putIfAbsent(
+          bill.id,
+          () => 'mob-${bill.id}-${DateTime.now().millisecondsSinceEpoch}',
+        );
+        final created = await _repo.createPaymentOrder(bill, ikey);
+        if (!mounted || epoch != _loadEpoch) return;
+        status = await _repo.verifyPaymentOrder(
+          '${created['id']}', bill.laboratoryId, _selectedOutcome,
+        );
+      }
+      if (!mounted || epoch != _loadEpoch) return;
+      if (const {'CAPTURED', 'EXPIRED', 'FAILED'}.contains(status)) {
         _attemptKeys.remove(bill.id);
       }
       setState(() {
@@ -405,7 +439,7 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
       });
       await _load();
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || epoch != _loadEpoch) return;
       setState(() {
         _error = '$e';
         _busyId = null;
@@ -415,6 +449,7 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
 
   Future<void> _recoverOrder(PaymentOrderRecord order, String outcome) async {
     if (_busyId != null) return;
+    final epoch = _loadEpoch;
     setState(() {
       _busyId = order.id;
       _error = null;
@@ -426,14 +461,14 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
         order.laboratoryId,
         outcome,
       );
-      if (!mounted) return;
+      if (!mounted || epoch != _loadEpoch) return;
       setState(() {
         _message = 'TEST ONLY: $status';
         _busyId = null;
       });
       await _load();
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || epoch != _loadEpoch) return;
       setState(() {
         _error = '$e';
         _busyId = null;
@@ -444,6 +479,7 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
   Future<void> _submitRefund() async {
     final target = _refundTarget;
     if (target == null || _busyId != null) return;
+    final epoch = _loadEpoch;
     final amt = _refundAmountCtrl.text.trim();
     final rsn = _refundReasonCtrl.text.trim();
     if (amt.isEmpty || rsn.length < 5) {
@@ -470,7 +506,7 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
         reason: rsn,
         idempotencyKey: ikey,
       );
-      if (!mounted) return;
+      if (!mounted || epoch != _loadEpoch) return;
       _refundKeys.remove(target.id);
       _refundAmountCtrl.clear();
       _refundReasonCtrl.clear();
@@ -481,7 +517,7 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
       });
       await _load();
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || epoch != _loadEpoch) return;
       setState(() {
         _error = '$e';
         _busyId = null;
@@ -491,19 +527,20 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
 
   Future<void> _viewReceipt(PatientInvoice bill) async {
     if (_busyId != null) return;
+    final epoch = _loadEpoch;
     setState(() {
       _busyId = bill.id;
       _error = null;
     });
     try {
       final receipt = await _repo.fetchReceipt(bill);
-      if (!mounted) return;
+      if (!mounted || epoch != _loadEpoch) return;
       setState(() {
         _receipt = receipt;
         _busyId = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || epoch != _loadEpoch) return;
       setState(() {
         _error = '$e';
         _busyId = null;
@@ -523,7 +560,8 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
           style: Theme.of(context).textTheme.titleMedium,
         ),
         const SizedBox(height: 8),
-        Row(
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(hi ? 'सिम्युलेटेड परिणाम: ' : 'Simulated outcome: '),
             DropdownButton<String>(
@@ -541,9 +579,12 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
         ),
         if (_error != null)
           Text(_error!, style: const TextStyle(color: Colors.red)),
+        if (_error != null)
+          TextButton(onPressed: _busyId == null ? _load : null,
+            child: Text(hi ? 'फिर कोशिश करें' : 'Retry')),
         if (_message != null)
           Text(_message!, style: const TextStyle(color: Colors.green)),
-        if (_bills.isEmpty)
+        if (_bills.isEmpty && _error == null)
           Text(hi ? 'कोई बिल उपलब्ध नहीं है।' : 'No invoices available.'),
         for (final bill in _bills)
           Card(
@@ -644,7 +685,7 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  Row(
+                  Wrap(
                     children: [
                       ElevatedButton(
                         onPressed: _busyId == null ? _submitRefund : null,
@@ -652,7 +693,7 @@ class _PatientFinanceViewState extends State<PatientFinanceView> {
                       ),
                       const SizedBox(width: 8),
                       TextButton(
-                        onPressed: () => setState(() => _refundTarget = null),
+                        onPressed: _busyId == null ? () => setState(() => _refundTarget = null) : null,
                         child: Text(hi ? 'रद्द करें' : 'Cancel'),
                       ),
                     ],

@@ -22,14 +22,21 @@ final class AppConfig {
     this.phrBase,
   );
 
-  factory AppConfig.fromBuild() => AppConfig.parse(
-    environment: const String.fromEnvironment('AAROGEN_ENV'),
-    api: const String.fromEnvironment('AAROGEN_API_BASE_URL'),
-    legal: const String.fromEnvironment('AAROGEN_LEGAL_ORIGIN'),
-    booking: const String.fromEnvironment('AAROGEN_BOOKING_BASE_URL'),
-    phr: const String.fromEnvironment('AAROGEN_PHR_BASE_URL'),
-    debug: kDebugMode,
-  );
+  factory AppConfig.fromBuild() {
+    const environment = String.fromEnvironment('AAROGEN_ENV');
+    // There is no independently approved production origin for this build.
+    if (environment == 'production') {
+      throw StateError('Production distribution is blocked.');
+    }
+    return AppConfig.parse(
+      environment: environment,
+      api: const String.fromEnvironment('AAROGEN_API_BASE_URL'),
+      legal: const String.fromEnvironment('AAROGEN_LEGAL_ORIGIN'),
+      booking: const String.fromEnvironment('AAROGEN_BOOKING_BASE_URL'),
+      phr: const String.fromEnvironment('AAROGEN_PHR_BASE_URL'),
+      debug: kDebugMode,
+    );
+  }
 
   factory AppConfig.parse({
     required String environment,
@@ -45,6 +52,16 @@ final class AppConfig {
       throw const FormatException('Development requires a debug build.');
     }
     final base = _origin(api, allowLocalHttp: development);
+    if (!development && !debug) {
+      final host = base.host.toLowerCase().replaceFirst(RegExp(r'\.$'), '');
+      if (_localHosts.contains(host) ||
+          host.endsWith('.localhost') ||
+          host.contains(':') ||
+          !host.contains('.') ||
+          RegExp(r'^[0-9.]+$').hasMatch(host)) {
+        throw const FormatException('A named remote HTTPS origin is required.');
+      }
+    }
     final bookingBase = booking.isEmpty
         ? null
         : _origin(booking, allowLocalHttp: development && debug);

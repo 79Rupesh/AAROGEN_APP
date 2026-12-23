@@ -243,6 +243,18 @@ pub enum Action {
 fn array(data: &Value) -> Result<&Vec<Value>> {
     data.as_array().ok_or("invalid")
 }
+fn settlement_resolution(data: &Value) -> Result<Value> {
+    if data["match_status"] != "RESOLVED"
+        || !matches!(
+            data["batch_status"].as_str(),
+            Some("RECONCILED" | "DISCREPANCY")
+        )
+    {
+        return Err("invalid");
+    }
+    project(data, "match_status batch_status")
+}
+
 fn project(data: &Value, keys: &str) -> Result<Value> {
     if !data.is_object() {
         return Err("invalid");
@@ -591,6 +603,7 @@ pub async fn execute(api: &mut Api, action: Action) -> Result<Value> {
                 json!({"order":[project(&data,"payment_status due order_id invoice_id")?],
                 "subject":[{"id":key}],
                 "receipts":array(&data["receipt_ids"])?.iter().map(|id|json!({"id":id})).collect::<Vec<_>>(),
+                "refundProofs":array(&data["refund_ids"])?.iter().map(|id|json!({"id":id})).collect::<Vec<_>>(),
                 "samples":rows(&data["samples"],"barcode status")?,
                 "reports":rows(&data["reports"],"version status signed_at")?}),
             )
@@ -885,13 +898,13 @@ pub async fn execute(api: &mut Api, action: Action) -> Result<Value> {
         Gateway { .. } if matches!(role, "OWNER" | "BRANCH_ADMIN" | "TECHNICIAN") => {
             let data = api.get(&format!("{base}/gateway")).await?;
             let mut projected = json!({
-               "machines":rows(&data["machines"],"id serial profile hardware status seen pending failures accepted quarantined duplicates")?,
+               "machines":rows(&data["machines"],"id display_name serial profile manufacturer model hardware compatibility status connection seen messages pending failures accepted quarantined duplicates last_accepted last_error")?,
                "mappings":rows(&data["mappings"],"serial external code unit version source approved status")?,
-               "holds":rows(&data["holds"],"serial external received version reason duplicates status")?
+               "holds":rows(&data["holds"],"serial site external received version mapping_status reason duplicates status")?
             });
             if role == "TECHNICIAN" {
                 projected["incoming"]=rows(&api.get(&format!("{base}/gateway/worklist")).await?,
-                    "id barcode serial external code version source_code observed unit received duplicates qc review status")?;
+                    "id barcode serial profile external code version source_code observed unit source_time source_status received duplicates mapping_status quarantine qc review status")?;
             }
             Ok(projected)
         }
@@ -908,12 +921,20 @@ pub async fn execute(api: &mut Api, action: Action) -> Result<Value> {
                 return Err("input");
             }
             let data = api.get(&format!("{base}/bench")).await?;
-            let Some(row) = array(&data)?.iter().find(|r| r["barcode"] == barcode) else {
+            let matches = array(&data)?.iter().filter(|r| r["barcode"] == barcode).collect::<Vec<_>>();
+            let Some(row) = matches.first() else {
                 return Err("input");
             };
-            Ok(
-                json!({"scanned":[project(row,"barcode sample_status parameter_code result_status")?]}),
-            )
+            let order = id(row, "order_id")?;
+            let mut scanned = Vec::new();
+            for item in matches {
+                if id(item, "order_id")? != order
+                    || !matches!(item["sample_status"].as_str(), Some("COLLECTED" | "RECEIVED_LAB")) {
+                    return Err("input");
+                }
+                scanned.push(project(item,"barcode sample_status parameter_code result_status")?);
+            }
+            Ok(json!({"scanned":scanned}))
         }
         PrintAllowlist {
             doc_type,
@@ -925,7 +946,8 @@ pub async fn execute(api: &mut Api, action: Action) -> Result<Value> {
         } if role == "RECEPTIONIST" && (1..=2).contains(&copies) => {
             match doc_type.as_str() {
                 "LABEL" | "BARCODE" if sample_id(&reference) => {}
-                "INVOICE" | "RECEIPT" => {
+                "BOOKING" if reference == booking => {}
+                "INVOICE" | "RECEIPT" | "REFUND" => {
                     uuid(&reference)?;
                 }
                 _ => return Err("denied"),
@@ -947,7 +969,7 @@ pub async fn execute(api: &mut Api, action: Action) -> Result<Value> {
         }
         FinanceSummary { .. } if matches!(role, "OWNER" | "BRANCH_ADMIN" | "RECEPTIONIST") => {
             let summary = api
-                .get(&format!("/finance/laboratories/{lab}/summary"))
+                .get(&format!("/finance/laboratories/{lab}/summary?branch_id={site}"))
                 .await?;
             Ok(json!({
                 "financeSummary": [project(
@@ -958,7 +980,7 @@ pub async fn execute(api: &mut Api, action: Action) -> Result<Value> {
         }
         FinanceLedger { .. } if matches!(role, "OWNER" | "BRANCH_ADMIN") => {
             let data = api
-                .get(&format!("/finance/laboratories/{lab}/ledger"))
+                .get(&format!("/finance/laboratories/{lab}/ledger?branch_id={site}"))
                 .await?;
             Ok(json!({
                 "financeLedger": rows(
@@ -1027,7 +1049,7 @@ pub async fn execute(api: &mut Api, action: Action) -> Result<Value> {
             let day = OffsetDateTime::now_utc().date().to_string();
             let res = api
                 .post(
-                    &format!("/finance/laboratories/{lab}/settlements/import"),
+                    &format!("/finance/laboratories/{lab}/settlements/import?branch_id={site}"),
                     json!({
                         "provider": "synthetic",
                         "batch_ref": batch_ref,
@@ -1050,7 +1072,7 @@ pub async fn execute(api: &mut Api, action: Action) -> Result<Value> {
                     json!({"resolution_note": resolution_note}),
                 )
                 .await?;
-            Ok(json!({"financeSettlement": [project(&res, "status")?]}))
+            Ok(json!({"financeSettlement": [settlement_resolution(&res)?]}))
         }
         FinanceInvoices { query, .. } if matches!(role, "OWNER" | "BRANCH_ADMIN" | "RECEPTIONIST") => {
             let q = query.unwrap_or_default();
@@ -1061,16 +1083,25 @@ pub async fn execute(api: &mut Api, action: Action) -> Result<Value> {
                 .take(48)
                 .collect();
             let path = if clean.is_empty() {
-                format!("/finance/laboratories/{lab}/invoices")
+                format!("/finance/laboratories/{lab}/invoices?branch_id={site}")
             } else {
-                format!("/finance/laboratories/{lab}/invoices?q={clean}")
+                format!("/finance/laboratories/{lab}/invoices?branch_id={site}&q={clean}")
             };
             let data = api.get(&path).await?;
-            Ok(json!({"financeInvoices": data["invoices"].clone()}))
+            let mut invoices = Vec::new();
+            for invoice in array(&data["invoices"])? {
+                if invoice["branch_id"] != site {
+                    return Err("denied");
+                }
+                let mut item = project(invoice, "id order_number total paid due refunded refundable_minor is_voided")?;
+                item["payment_orders"] = rows(&invoice["payment_orders"], "id amount status provider_tx_ref")?;
+                invoices.push(item);
+            }
+            Ok(json!({"financeInvoices": invoices}))
         }
         FinanceRefunds { .. } if matches!(role, "OWNER" | "BRANCH_ADMIN" | "RECEPTIONIST") => {
             let data = api
-                .get(&format!("/finance/laboratories/{lab}/refunds"))
+                .get(&format!("/finance/laboratories/{lab}/refunds?branch_id={site}"))
                 .await?;
             Ok(json!({
                 "financeRefunds": rows(
@@ -1081,7 +1112,7 @@ pub async fn execute(api: &mut Api, action: Action) -> Result<Value> {
         }
         FinanceSettlements { .. } if matches!(role, "OWNER" | "BRANCH_ADMIN") => {
             let data = api
-                .get(&format!("/finance/laboratories/{lab}/settlements"))
+                .get(&format!("/finance/laboratories/{lab}/settlements?branch_id={site}"))
                 .await?;
             Ok(json!({
                 "financeSettlementItems": rows(
@@ -1092,7 +1123,7 @@ pub async fn execute(api: &mut Api, action: Action) -> Result<Value> {
         }
         FinanceReconExceptions { .. } if matches!(role, "OWNER" | "BRANCH_ADMIN") => {
             let data = api
-                .get(&format!("/finance/laboratories/{lab}/reconciliation-exceptions"))
+                .get(&format!("/finance/laboratories/{lab}/reconciliation-exceptions?branch_id={site}"))
                 .await?;
             Ok(json!({
                 "financeRecon": rows(
@@ -1122,6 +1153,17 @@ pub async fn execute(api: &mut Api, action: Action) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settlement_uses_backend_item_and_batch_status() {
+        for batch in ["RECONCILED", "DISCREPANCY"] {
+            let expected = json!({"match_status":"RESOLVED","batch_status":batch});
+            let mut response = expected.clone();
+            response["id"] = json!("omitted");
+            assert_eq!(settlement_resolution(&response).unwrap(), expected);
+        }
+        assert!(settlement_resolution(&json!({"status":"RESOLVED"})).is_err());
+        assert!(settlement_resolution(&json!({"match_status":"RESOLVED"})).is_err());
+    }
     #[test]
     fn role_and_scope() {
         let mut site = json!({"membership":"LAB_ADMIN","owner":true,"status":"ACTIVE","assigned":true,"branch_admin":true});
@@ -1172,6 +1214,10 @@ mod tests {
         }
         assert!(sample_id("BAR-0123456789"));
         assert!(!sample_id("BAR-0123456789/../"));
+        assert!(scan_health(&"1".repeat(513)).is_err());
+        assert!(scan_health("12345678901234\r").is_err());
+        assert!(scan_health(r#"{"v":1,"type":"AAROGEN_PATIENT_CARD","issuer":"MedConnect India National Network","pid":"12345678901234","extra":true}"#).is_err());
+        assert!(!sample_id("BAR-ABCDEF1234\n"));
     }
     #[test]
     fn desktop002_validation_and_print_allowlist() {

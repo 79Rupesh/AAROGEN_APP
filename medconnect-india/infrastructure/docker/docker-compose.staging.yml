@@ -1,4 +1,10 @@
 # TEST ONLY. Use a unique Compose project per run. Every secret is a fresh random hex string.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 x-fastapi: &fastapi
   build:
     context: ../../backend
@@ -9,12 +15,20 @@ x-fastapi: &fastapi
   read_only: true
   tmpfs: [/tmp]
   init: true
+  logging: *default-logging
   volumes:
     - ../../lab-gateway/aarogen_gateway:/app/aarogen_gateway:ro
 
 services:
   postgres:
     image: postgres:18.4-bookworm
+    restart: unless-stopped
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+          cpus: "1.5"
     # PostgreSQL is reachable only inside this shared network namespace.
     command: [postgres, -c, listen_addresses=127.0.0.1]
     environment:
@@ -42,6 +56,13 @@ services:
   redis:
     image: redis:7.4-alpine
     user: redis
+    restart: unless-stopped
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.5"
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     networks: [data]
@@ -150,6 +171,34 @@ services:
       test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:18080/nginx-health | grep -q healthy"]
       interval: 10s
       retries: 6
+    restart: unless-stopped
+    logging: *default-logging
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    logging: *default-logging
+    networks: [service]
+    ports:
+      - "127.0.0.1:19090:9090"
+    volumes:
+      - ../monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    logging: *default-logging
+    networks: [service]
+    ports:
+      - "127.0.0.1:13000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-aarogen_ops}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?required for monitoring profile}
+    depends_on:
+      - prometheus
 
 networks:
   data: {internal: true}

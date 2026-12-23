@@ -252,8 +252,19 @@ def create_branch_sandbox_app(
     app.dependency_overrides[get_db] = provide_db
     app.post("/sandbox/laboratories/{lab_id}/session/confirm")(confirm_session)
 
-    @app.get("/sandbox/laboratories/{lab_id}/branches/{branch_id}/access/{operation}")
-    @app.get("/sandbox/laboratories/{lab_id}/branches/{branch_id}/access/{operation}/{resource}")
+    # The authorization dependency reads these from Request.path_params. Keep
+    # the same decision and denial audit path for both resource variants.
+    def access_parameters(*names: str) -> dict:
+        return {"parameters": [
+            {"in": "path", "name": name, "required": True,
+             "schema": {"type": "string"} if name == "operation" else {"type": "string", "format": "uuid"}}
+            for name in names
+        ]}
+
+    @app.get("/sandbox/laboratories/{lab_id}/branches/{branch_id}/access/{operation}",
+             openapi_extra=access_parameters("lab_id", "branch_id", "operation"))
+    @app.get("/sandbox/laboratories/{lab_id}/branches/{branch_id}/access/{operation}/{resource}",
+             openapi_extra=access_parameters("lab_id", "branch_id", "operation", "resource"))
     async def branch_access_decision(actor: SandboxActor = Depends(authenticated_actor)):
         return {"actor":str(actor.user_id)}
 

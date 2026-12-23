@@ -98,6 +98,7 @@ async def get_readiness_status(response: Response) -> ReadinessCheckResponse:
 )
 async def get_metrics(request: Request) -> PlainTextResponse:
     from app.main import get_operational_metrics
+    from app.services.provider_contracts import provider_metrics
 
     peer = request.client.host if request.client else ""
     xff = (request.headers.get("x-forwarded-for") or "").strip()
@@ -119,6 +120,12 @@ async def get_metrics(request: Request) -> PlainTextResponse:
         except Exception:
             redis_up = 0
     counters = get_operational_metrics()
+    p_snap = provider_metrics.snapshot()
+    scanner_mode = getattr(settings, "MALWARE_SCANNER_PROVIDER", "disabled")
+    scanner_up = 1 if (
+        (scanner_mode == "clamav" and bool(getattr(settings, "CLAMAV_SOCKET_PATH", "")))
+        or (scanner_mode == "cloud_verdict" and getattr(settings, "CLOUD_SCANNER_ENDPOINT", "").startswith("https://"))
+    ) else 0
     lines = [
         "# HELP aarogen_http_requests_total Total HTTP requests handled",
         "# TYPE aarogen_http_requests_total counter",
@@ -135,5 +142,29 @@ async def get_metrics(request: Request) -> PlainTextResponse:
         "# HELP aarogen_redis_up Redis connectivity (1=up, 0=down/unconfigured)",
         "# TYPE aarogen_redis_up gauge",
         f"aarogen_redis_up {redis_up}",
+        "# HELP aarogen_scanner_available Malware scanner configured availability (1=configured, 0=unavailable)",
+        "# TYPE aarogen_scanner_available gauge",
+        f"aarogen_scanner_available {scanner_up}",
+        "# HELP aarogen_callback_rejections_total Total rejected provider callbacks",
+        "# TYPE aarogen_callback_rejections_total counter",
+        f"aarogen_callback_rejections_total {int(p_snap['callback_rejections'])}",
+        "# HELP aarogen_delivery_failures_total Total notification delivery failures",
+        "# TYPE aarogen_delivery_failures_total counter",
+        f"aarogen_delivery_failures_total {int(p_snap['delivery_failures'])}",
+        "# HELP aarogen_storage_failures_total Total storage/KMS operation failures",
+        "# TYPE aarogen_storage_failures_total counter",
+        f"aarogen_storage_failures_total {int(p_snap['storage_failures'])}",
+        "# HELP aarogen_provider_requests_total Total provider requests by category",
+        "# TYPE aarogen_provider_requests_total counter",
     ]
+    for cat in ("fcm", "sms_otp", "smtp", "object_storage", "kms", "malware_scanning"):
+        lines.append(f'aarogen_provider_requests_total{{category="{cat}"}} {int(p_snap["requests"].get(cat, 0))}')
+    lines.append("# HELP aarogen_provider_errors_total Total provider errors by category")
+    lines.append("# TYPE aarogen_provider_errors_total counter")
+    for cat in ("fcm", "sms_otp", "smtp", "object_storage", "kms", "malware_scanning"):
+        lines.append(f'aarogen_provider_errors_total{{category="{cat}"}} {int(p_snap["errors"].get(cat, 0))}')
+    lines.append("# HELP aarogen_provider_retries_total Total provider retries by category")
+    lines.append("# TYPE aarogen_provider_retries_total counter")
+    for cat in ("fcm", "sms_otp", "smtp", "object_storage", "kms", "malware_scanning"):
+        lines.append(f'aarogen_provider_retries_total{{category="{cat}"}} {int(p_snap["retries"].get(cat, 0))}')
     return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4; charset=utf-8")

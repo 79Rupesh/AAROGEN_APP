@@ -54,7 +54,10 @@ def main() -> int:
     for rel in [
         "infrastructure/docker/docker-compose.yml",
         "infrastructure/docker/docker-compose.staging.yml",
+        "infrastructure/monitoring/prometheus.yml",
+        "infrastructure/monitoring/alerts.yml",
         ".github/workflows/security.yml",
+        ".github/workflows/staging-deploy.yml",
     ]:
         yaml.load((ROOT / rel).read_text(encoding="utf-8"), Loader=_StrictSafeLoader)
 
@@ -74,8 +77,8 @@ def main() -> int:
     cfg = Config("alembic.ini")
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    if len(heads) != 1 or heads[0] != "0033_core_closure_001_fix":
-        print(f"FAIL: Expected single head 0033_core_closure_001_fix, found {heads}", file=sys.stderr)
+    if len(heads) != 1 or heads[0] != "0037_clinical_acceptance":
+        print(f"FAIL: Expected single head 0037_clinical_acceptance, found {heads}", file=sys.stderr)
         return 1
     print(f"PREFLIGHT_OK: single_alembic_head={heads[0]} environment={env} yaml_strict=PASS")
     return 0

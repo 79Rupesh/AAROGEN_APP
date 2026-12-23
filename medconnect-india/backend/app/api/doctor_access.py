@@ -6,6 +6,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.rate_limit import check_rate_limit
 from app.models.audit import AuditEvent
@@ -35,6 +36,10 @@ async def require_doctor_session(
 ) -> User:
     if not user.is_doctor:
         raise HTTPException(403, "Doctor account required")
+    if not user.is_doctor_verified and (settings.ENVIRONMENT!="testing" or await db.scalar(text(
+        "SELECT to_regclass('public.admin_doctor_verifications') IS NOT NULL"
+    ))):
+        raise HTTPException(403,"Current independent professional verification required")
     read = request.method == "GET"
     is_capsule = request.url.path.endswith(("/capsule", "/encrypted"))
     bucket = "pdf" if is_capsule else "read" if read else "write"

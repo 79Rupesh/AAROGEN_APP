@@ -60,6 +60,8 @@ def run_browser(world, folder, password, outside_technician, outside_code):
     client_env={k:v for k,v in os.environ.items() if k.upper() in {"PATH","PATHEXT","SYSTEMROOT","WINDIR","USERPROFILE",
         "HOMEDRIVE","HOMEPATH","APPDATA","LOCALAPPDATA","TEMP","TMP","COMSPEC","PLAYWRIGHT_BROWSERS_PATH"}}
     env = client_env | dict(
+        QA_FINAL_ROLES=os.environ.get("QA_FINAL_ROLES",""),
+        CA001_LIVE=os.environ.get("CA001_LIVE",""),
         LAB002_LAB=str(lab),LAB002_LOT=str(lot),LAB002_OWNER=world.users[2].email,
         LAB002_TECH=world.users[5].email,LAB002_TECH_ID=str(world.users[5].id),
         LAB002_PATH=world.users[7].email,LAB002_PATH_ID=str(path),LAB002_OTHER=world.users[1].email,
@@ -324,6 +326,9 @@ def run_browser(world, folder, password, outside_technician, outside_code):
             assert len(created)==1
             ident,ref=created[0]
             world.native_refs["integrated"]=ref
+            finance = os.environ.get("NATIVE_ACCEPTANCE_001") == "1"
+            if finance:
+                world.native_refs["androidFinance"] = True
             from desktop001_acceptance import launch as desktop_launch
             profile=folder/"intake-profile"
             profile.mkdir()
@@ -332,6 +337,10 @@ def run_browser(world, folder, password, outside_technician, outside_code):
                 order=db.execute("""SELECT order_id FROM booking_sandbox.bookings WHERE id=%s AND
                     status='CHECKED_IN' AND lab=%s""",(ident,lab)).fetchone()[0]
             assert order
+            if finance:
+                from native_acceptance import checkout
+                checkout(world, folder, stack, device_id=android, root=test_root, ident=ident,
+                         order=order, fixture=native_fixture, password=password, env=env)
             env["BIFIX_BOOKING"]=json.dumps(dict(id=str(ident),reference=ref,order_id=str(order)))
         if sync or desktop or gateway:
             browser = subprocess.Popen(web_cmd, stdin=subprocess.PIPE, cwd=ROOT/"frontend", env=env)
@@ -350,7 +359,7 @@ def run_browser(world, folder, password, outside_technician, outside_code):
                         if browser.poll() is not None or time.monotonic() >= deadline:
                             raise RuntimeError("Missing desktop handshake " + stage)
                         time.sleep(0.25)
-                    if test_root and gateway:
+                    if test_root and (gateway or stage == 'operations'):
                         # All synthetic users share a single loopback peer. Start the
                         # desktop group after the current booking quota window ends.
                         # No reset, override or duplicate submission of a mutation.
@@ -379,3 +388,8 @@ def run_browser(world, folder, password, outside_technician, outside_code):
                            env=env,check=True,timeout=420)
         if android:
             device_test()
+            if test_root and sync and finance:
+                from native_acceptance import payment_phase, verify_finance
+                with psycopg.connect(world.admin) as db:
+                    verify_finance(db,world)
+                payment_phase(world, android, stack, native_fixture, "receipt", password)

@@ -57,6 +57,7 @@ export function getDefaultRouteForUser(user: User | null): string {
   }
   if (user.is_doctor || user.account_type === "DOCTOR") return "/doctor";
   if (user.account_type === "STAFF") return "/lab";
+  if (user.is_platform_admin && !user.global_patient_id) return "/admin";
   return "/patient";
 }
 
@@ -82,6 +83,7 @@ export const PATIENT_NAV_GROUPS: NavGroup[] = [
     title: "Care & Consent",
     items: [
       { label: "Test Booking & Orders", href: "/patient/booking" },
+      { label: "Billing", href: "/patient/billing" },
       { label: "Consent Management", href: "/patient/consent" },
       { label: "Access History", href: "/patient/access-history" },
     ],
@@ -94,6 +96,7 @@ export const DOCTOR_NAV_GROUPS: NavGroup[] = [
     items: [
       { label: "Dashboard", href: "/doctor" },
       { label: "Patient Search", href: "/doctor/patients" },
+      { label: "Appointments", href: "/doctor/appointments" },
       { label: "Access & Consent", href: "/doctor/consent" },
     ],
   },
@@ -120,7 +123,7 @@ export function getLabNavGroups(role?: string | null): NavGroup[] {
   const isOwnerOrBranchAdmin = role === "LAB_ADMIN" || role === "BRANCH_ADMIN";
   const isReception = role === "RECEPTIONIST" || isOwnerOrBranchAdmin;
   const isTech = role === "TECHNICIAN" || role === "PHLEBOTOMIST" || isOwnerOrBranchAdmin;
-  const isPathologist = role === "PATHOLOGIST" || isOwnerOrBranchAdmin;
+  const canOpenVerification = role === "PATHOLOGIST" || role === "LAB_ADMIN";
 
   const groups: NavGroup[] = [
     {
@@ -147,6 +150,7 @@ export function getLabNavGroups(role?: string | null): NavGroup[] {
       items: [
         { label: "Intake & Registration", href: "/lab/intake" },
         { label: "Orders & Billing", href: "/lab/orders" },
+        { label: "Finance", href: "/lab/finance" },
       ],
     });
   }
@@ -162,7 +166,7 @@ export function getLabNavGroups(role?: string | null): NavGroup[] {
     });
   }
 
-  if (isPathologist) {
+  if (canOpenVerification) {
     groups.push({
       title: "Pathologist Sign-Off",
       items: [{ label: "Verification & Release", href: "/lab/verification" }],

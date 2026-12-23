@@ -182,3 +182,38 @@ class SyntheticPaymentGateway:
             return False
         expected = SyntheticPaymentGateway.sign_webhook(raw_body, timestamp, secret)
         return hmac.compare_digest(expected, signature.lower())
+
+    def lookup_payment_status(
+        self, *, provider_order_ref: str, amount_minor: int, observed_status: str = "PENDING"
+    ) -> GatewayVerifyResult:
+        return self.verify_payment(
+            provider_order_ref=provider_order_ref,
+            amount_minor=amount_minor,
+            outcome=observed_status,
+        )
+
+    def lookup_refund_status(
+        self, *, provider_refund_ref: str, amount_minor: int, observed_status: str = "COMPLETED"
+    ) -> GatewayRefundResult:
+        if settings.ENVIRONMENT == "production":
+            raise RuntimeError("Synthetic payment gateway is strictly prohibited in production")
+        if observed_status not in {"PENDING", "COMPLETED", "FAILED", "UNCERTAIN"}:
+            raise ValueError("Unsupported refund status")
+        return GatewayRefundResult(
+            provider=self.provider_name,
+            provider_refund_ref=provider_refund_ref,
+            status=observed_status,
+            amount_minor=amount_minor,
+        )
+
+
+class PaymentProviderAdapter(Protocol):
+    """Provider-neutral payment adapter contract (merchant selection requires explicit approval)."""
+
+    provider_name: str
+
+    def create_order(self, *, invoice_id: UUID, amount_minor: int, idempotency_key: str) -> object: ...
+    def lookup_payment_status(self, *, provider_order_ref: str, amount_minor: int, observed_status: str = "PENDING") -> GatewayVerifyResult: ...
+    def verify_payment(self, *, provider_order_ref: str, amount_minor: int, outcome: str = "CAPTURED") -> GatewayVerifyResult: ...
+    def create_refund(self, *, provider_tx_ref: str, amount_minor: int, refund_id: UUID) -> GatewayRefundResult: ...
+    def lookup_refund_status(self, *, provider_refund_ref: str, amount_minor: int, observed_status: str = "COMPLETED") -> GatewayRefundResult: ...

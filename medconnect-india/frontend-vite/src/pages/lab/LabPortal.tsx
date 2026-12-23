@@ -81,9 +81,13 @@ export function LabPortal() {
     const clinical=["PATHOLOGIST","TECHNICIAN","PHLEBOTOMIST"].includes(role);
     return <PortalShell portalTitle="Laboratory Portal" navGroups={[{title:"Laboratory",items:[{label:clinical?"Assigned work":"Branch appointments",href:"/lab/intake"},
       {label:"Quality policies",href:"/lab/quality-policies"},
+      ...(!clinical ? [{label:"Finance", href:"/lab/finance"}] : []),
       ...(["LAB_ADMIN","BRANCH_ADMIN"].includes(role)?[{label:"Clinical administration",href:"/lab/clinical-administration"}]:[])]}]}>
       <DoctorVerification laboratory><Routes><Route path="quality-policies" element={<QualityPolicies lab={labId} />} />
         <Route path="clinical-administration" element={<LabRoleGuard allowed={["LAB_ADMIN","BRANCH_ADMIN"]}><ClinicalAdministration lab={labId}/></LabRoleGuard>} />
+        <Route path="finance" element={<LabRoleGuard allowed={["LAB_ADMIN","BRANCH_ADMIN","RECEPTIONIST"]}>
+          <LabFinancePage key={labId}/>
+        </LabRoleGuard>} />
         <Route path="*" element={clinical ? <AssignedClinicalWork/> : <AppointmentDesk />} /></Routes></DoctorVerification>
     </PortalShell>;
   }
@@ -180,7 +184,7 @@ export function LabPortal() {
           path="finance"
           element={
             <LabRoleGuard allowed={["LAB_ADMIN", "BRANCH_ADMIN", "RECEPTIONIST"]}>
-              <LabFinancePage />
+              <LabFinancePage key={labId}/>
             </LabRoleGuard>
           }
         />

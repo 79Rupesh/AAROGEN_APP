@@ -119,6 +119,11 @@ class PrescriptionAmend(BaseModel):
     content: PrescriptionContent
 
 
+class PrescriptionCancellation(BaseModel):
+    expected_version: int = Field(ge=1)
+    reason: Annotated[str, StringConstraints(strip_whitespace=True,min_length=5,max_length=240)]
+
+
 class DoctorSigningKeyChallengeRequest(BaseModel):
     public_key_hex: Annotated[str, StringConstraints(strip_whitespace=True, min_length=64, max_length=64)]
 
@@ -771,6 +776,8 @@ async def issue_prescription(
 ):
     if not data.reviewed_confirm:
         raise HTTPException(400, "Explicit review confirmation is required before issuance.")
+    if data.allow_unsigned and (data.signature_ed25519 is not None or data.signing_key_id is not None):
+        raise HTTPException(422,"Submit a single issuance mode")
     await set_actor(db, user)
     rx = await db.get(ClinicalPrescription, prescription_id, with_for_update=True)
     if not rx or rx.doctor_user_id != user.id:
@@ -778,6 +785,11 @@ async def issue_prescription(
     grant = await authorized_grant(db, user, rx.consent_id)
     if rx.status != "DRAFT":
         raise HTTPException(409, "Prescription already issued or cancelled.")
+    if rx.consultation_id:
+        linked = await db.get(ClinicalConsultation,rx.consultation_id,with_for_update=True)
+        if (not linked or linked.status!="FINALIZED" or linked.doctor_user_id!=user.id
+                or linked.global_patient_id!=rx.global_patient_id or linked.consent_id!=rx.consent_id):
+            raise HTTPException(409,"Current finalized consultation required")
     now = datetime.now(timezone.utc)
 
     if data.signature_ed25519:
@@ -785,7 +797,7 @@ async def issue_prescription(
             raise HTTPException(400, "Call prepare-issue before submitting a digital signature.")
         if not data.signing_key_id:
             raise HTTPException(400, "signing_key_id is required when submitting a signature.")
-        key = await db.get(DoctorSigningKey, data.signing_key_id)
+        key = await db.get(DoctorSigningKey, data.signing_key_id, with_for_update=True)
         if not key or key.user_id != user.id or key.status != "ACTIVE":
             await record_audit_event(
                 db, "PRESCRIPTION_SIGNATURE_FAILED", user_id=user.id,
@@ -818,8 +830,10 @@ async def issue_prescription(
 
     if rx.parent_prescription_id:
         parent = await db.get(ClinicalPrescription, rx.parent_prescription_id, with_for_update=True)
-        if parent and parent.status in ("SIGNED", "UNSIGNED_ISSUED"):
-            parent.status = "AMENDED"
+        if (not parent or parent.status not in ("SIGNED","UNSIGNED_ISSUED") or parent.doctor_user_id!=user.id
+                or parent.global_patient_id!=rx.global_patient_id or parent.consent_id!=rx.consent_id):
+            raise HTTPException(409,"Current issued parent required")
+        parent.status = "AMENDED"
 
     await record_audit_event(
         db, "PRESCRIPTION_ISSUED", user_id=user.id, laboratory_id=grant.disclosing_tenant_id,
@@ -844,6 +858,9 @@ async def amend_prescription(
     grant = await authorized_grant(db, user, prev.consent_id)
     if prev.status not in ("SIGNED", "UNSIGNED_ISSUED"):
         raise HTTPException(409, "Only issued prescriptions may be amended.")
+    if await db.scalar(select(ClinicalPrescription.id).where(
+        ClinicalPrescription.parent_prescription_id==prev.id, ClinicalPrescription.status=="DRAFT")):
+        raise HTTPException(409,"Amendment already pending")
     rx_num = f"{prev.prescription_number.split('-V')[0]}-V{prev.version + 1}"
     amended = ClinicalPrescription(
         id=uuid.uuid4(),
@@ -870,6 +887,25 @@ async def amend_prescription(
     return res
 
 
+@router.post("/doctors/prescriptions/{prescription_id}/cancel")
+async def cancel_prescription(prescription_id:uuid.UUID,data:PrescriptionCancellation,
+                              user:User=Depends(require_doctor_session),db:AsyncSession=Depends(get_db)):
+    await set_actor(db,user)
+    rx=await db.get(ClinicalPrescription,prescription_id,with_for_update=True)
+    if not rx or rx.doctor_user_id!=user.id:
+        raise HTTPException(404,"Prescription unavailable")
+    grant=await authorized_grant(db,user,rx.consent_id)
+    if rx.version!=data.expected_version or rx.status not in ("DRAFT","SIGNED","UNSIGNED_ISSUED"):
+        raise HTTPException(409,"Current draft or issued prescription required")
+    previous=rx.status
+    rx.status="CANCELLED"
+    await record_audit_event(db,"PRESCRIPTION_CANCELLED",user.id,grant.disclosing_tenant_id,
+        details={"prescription_id":str(rx.id),"version":rx.version,"prior":previous,
+                 "reason_encrypted":crypto.wrap_tenant_dek(data.reason.encode(),grant.id)})
+    await db.commit()
+    return {"id":prescription_id,"status":"CANCELLED"}
+
+
 @router.get("/doctors/prescriptions/{prescription_id}/pdf")
 async def get_doctor_prescription_pdf(
     prescription_id: uuid.UUID,
@@ -881,6 +917,8 @@ async def get_doctor_prescription_pdf(
     if not rx or rx.doctor_user_id != user.id:
         raise HTTPException(404, "Prescription not found")
     await authorized_grant(db, user, rx.consent_id)
+    if rx.status=="CANCELLED":
+        raise HTTPException(409,"Cancelled prescription unavailable for use")
     sig_status, pdf_bytes = await _verify_rx_crypto(db, rx)
     if sig_status in ("INVALID_SIGNATURE", "DRAFT"):
         raise HTTPException(409, "Issued document verification required.")
@@ -997,7 +1035,7 @@ async def verify_prescription_qr_code(
             ):
                 sig_status = "AMENDED" if row["status"] == "AMENDED" else "VERIFIED_SIGNATURE"
     return {
-        "valid": sig_status in ("VERIFIED_SIGNATURE", "AMENDED") and row["status"] in ("SIGNED", "AMENDED"),
+        "valid": sig_status == "VERIFIED_SIGNATURE" and row["status"] == "SIGNED",
         "status": row["status"],
         "signature_status": sig_status,
         "prescription_number": row["prescription_number"],

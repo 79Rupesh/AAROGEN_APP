@@ -1,0 +1,51 @@
+# AAROGEN Prometheus Alerting Rules (Configuration-Only; Runtime Not Deployed)
+groups:
+  - name: aarogen_provider_and_core_alerts
+    rules:
+      - alert: AarogenBackendDown
+        expr: up{job="aarogen-backend-private"} == 0
+        for: 1m
+        labels: { severity: critical }
+      # Operational signals only. Keep service averages separate from endpoint p95.
+      - alert: AarogenSustainedHttpErrors
+        expr: |
+          (sum(rate(aarogen_http_5xx_total[5m]))
+            / sum(rate(aarogen_http_requests_total[5m])) >= 0.001)
+          and (sum(increase(aarogen_http_requests_total[5m])) >= 100)
+        for: 5m
+        labels: { severity: warning }
+      - alert: AarogenSlowMeanResponse
+        expr: |
+          (sum(rate(aarogen_http_latency_ms_sum[5m]))
+            / sum(rate(aarogen_http_requests_total[5m])) > 300)
+          and (sum(increase(aarogen_http_requests_total[5m])) >= 100)
+        for: 5m
+        labels: { severity: warning }
+      - alert: AarogenDatabaseDown
+        expr: aarogen_database_up == 0
+        for: 30s
+        labels: { severity: critical }
+      - alert: AarogenProviderOutage
+        expr: rate(aarogen_provider_errors_total[5m]) > 0.1
+        for: 2m
+        labels: { severity: warning }
+      - alert: AarogenDeliveryFailures
+        expr: increase(aarogen_delivery_failures_total[10m]) > 10
+        for: 2m
+        labels: { severity: warning }
+      - alert: AarogenCallbackRejectionsSpike
+        expr: increase(aarogen_callback_rejections_total[5m]) > 5
+        for: 1m
+        labels: { severity: warning }
+      - alert: AarogenStorageOrKmsFailure
+        expr: increase(aarogen_storage_failures_total[5m]) > 0
+        for: 1m
+        labels: { severity: critical }
+      - alert: AarogenScannerUnavailable
+        expr: aarogen_scanner_available == 0
+        for: 5m
+        labels: { severity: warning }
+      - alert: AarogenBackupStale
+        expr: time() - aarogen_last_backup_timestamp_seconds > 86400
+        for: 10m
+        labels: { severity: critical }

@@ -106,6 +106,7 @@ class Settings(BaseSettings):
     EMAIL_PROVIDER: Literal["mock", "smtp"] = "mock"
     FCM_PROVIDER: Literal["disabled", "synthetic", "fcm_v1"] = "disabled"
     FCM_PROJECT_ID: str = ""
+    FCM_SERVICE_ACCOUNT_JSON: str = ""
     OBJECT_STORAGE_PROVIDER: Literal["local", "s3"] = "local"
     S3_ENDPOINT_URL: str = ""
     S3_BUCKET: str = ""
@@ -118,6 +119,7 @@ class Settings(BaseSettings):
     PROVIDER_CALLBACK_SIGNING_SECRET: str = ""
     SMTP_HOST: str = ""
     SMTP_PORT: int = 465
+    SMTP_USE_STARTTLS: bool = False
     SMTP_FROM: str = ""
     SMTP_USERNAME: str = ""
     SMTP_PASSWORD: str = ""
@@ -207,6 +209,8 @@ class Settings(BaseSettings):
                 raise ValueError("AWS KMS provider requires https:// KMS_ENDPOINT_URL.")
             if self.MALWARE_SCANNER_PROVIDER == "cloud_verdict" and not self.CLOUD_SCANNER_ENDPOINT.startswith("https://"):
                 raise ValueError("Cloud malware scanner requires https:// CLOUD_SCANNER_ENDPOINT.")
+            if self.DEBUG:
+                raise ValueError("FATAL SECURITY CONFIGURATION: DEBUG must be False in production/staging.")
 
         return self
 

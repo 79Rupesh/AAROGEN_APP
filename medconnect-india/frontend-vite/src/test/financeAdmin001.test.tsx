@@ -14,18 +14,21 @@ describe("FINANCE-001-FIX & ADMIN-001 Web UI", () => {
   });
 
   it("renders PatientBillingPage with server-calculated due and receipt button", async () => {
-    vi.spyOn(clientMod, "apiFetch").mockResolvedValueOnce([
-      {
-        id: "inv-1",
-        tenant_id: "lab-1",
-        order_number: "ORD-101",
-        laboratory_name: "AAROGEN Central Lab",
-        total: "450.00",
-        paid: "0.00",
-        due: "450.00",
-        created_at: "2026-12-15T10:00:00Z",
-      },
-    ]);
+    vi.spyOn(clientMod, "apiFetch")
+      .mockResolvedValueOnce([
+        {
+          id: "inv-1",
+          tenant_id: "lab-1",
+          order_number: "ORD-101",
+          laboratory_name: "AAROGEN Central Lab",
+          total: "450.00",
+          paid: "0.00",
+          due: "450.00",
+          created_at: "2026-12-15T10:00:00Z",
+        },
+      ])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
 
     render(
       <MemoryRouter>

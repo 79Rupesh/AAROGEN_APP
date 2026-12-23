@@ -41,10 +41,11 @@ def main():
             db.execute(Path(os.environ["INTEGRATION_READER_GRANTS"]).read_text(encoding="utf-8"))
             db.execute("""GRANT USAGE ON SCHEMA mobile_notice TO aarogen_notification_worker;
                 GRANT EXECUTE ON FUNCTION mobile_notice.take(),mobile_notice.finish(uuid,text,text),
+                mobile_notice.dispatch_allowed(uuid,uuid,uuid,uuid,text,text),
                 mobile_notice.confirm_receipt(text) TO aarogen_notification_worker;
                 REVOKE INSERT, UPDATE, DELETE ON alembic_version FROM medconnect_app_user""")
             revision = db.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            if revision != "0033_core_closure_001_fix":
+            if revision != "0037_clinical_acceptance":
                 raise RuntimeError("Unexpected revision")
         print("TEST ONLY migrated under medconnect_migrator", revision, flush=True)
 

@@ -202,3 +202,17 @@ class PrivateS3Store:
                     self.client.delete_object(
                         Bucket=self.bucket, Key=key, VersionId=item["VersionId"]
                     )
+
+    def presigned_read_url(self, key: str, *, ttl_seconds: int = 120) -> str:
+        """Generates a short-lived (<=300s) HTTPS presigned download URL for an authorized object."""
+        check_key(self.tenant, key)
+        if type(ttl_seconds) is not int or not 1 <= ttl_seconds <= 300:
+            raise ValueError("Presigned URL TTL must be between 1 and 300 seconds")
+        url = self.client.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": self.bucket, "Key": key},
+            ExpiresIn=ttl_seconds,
+        )
+        if not isinstance(url, str) or not url.startswith("https://"):
+            raise ValueError("Presigned URL must use HTTPS")
+        return url

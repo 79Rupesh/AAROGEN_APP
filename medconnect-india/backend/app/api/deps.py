@@ -7,7 +7,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload
 
 from app.core.database import get_db, set_tenant_context
 from app.core.security import decode_access_token
@@ -133,12 +133,13 @@ async def get_current_user(
             detail="Malformed token subject"
         )
 
-    # Fetch user from database
+    # One identity per request. Load its memberships in the same read, including
+    # users without a lab. Session revocation and expiry still get a fresh read.
     stmt = select(User).where(User.id == user_id).options(
-        selectinload(User.memberships).selectinload(LaboratoryMembership.laboratory)
+        joinedload(User.memberships).joinedload(LaboratoryMembership.laboratory)
     )
     result = await session.execute(stmt)
-    user = result.scalar_one_or_none()
+    user = result.unique().scalar_one_or_none()
 
     if not user:
         raise HTTPException(
@@ -165,6 +166,16 @@ async def get_current_user(
     if not active_session:
         raise HTTPException(status_code=401, detail="Session has been revoked or expired")
 
+    if user.is_doctor and user.is_doctor_verified and await session.scalar(
+        text("SELECT to_regclass('booking_sandbox.safety_review') IS NOT NULL")
+    ):
+        # Keep the persisted profile intact. Expired evidence cannot authorize this request.
+        expired = await session.scalar(text("""SELECT review_due IS NOT NULL AND review_due<=clock_timestamp()
+            FROM admin_doctor_verifications WHERE doctor_user_id=:uid AND status='VERIFIED'
+            ORDER BY updated_at DESC,id DESC LIMIT 1"""), {"uid":user.id})
+        if expired:
+            from sqlalchemy.orm.attributes import set_committed_value
+            set_committed_value(user, "is_doctor_verified", False)
     request.state.session_id = session_id
     return user
 

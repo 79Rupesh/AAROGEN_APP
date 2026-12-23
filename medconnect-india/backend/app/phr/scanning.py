@@ -102,3 +102,30 @@ class CloudScanner:
             base64.b64decode(body["signature"], validate=True), signed
         )
         return outcome
+
+
+def quarantine_and_scan_upload(
+    mime: str,
+    data: bytes,
+    scanner: Scanner | None,
+    *,
+    max_bytes: int = 64 << 20,
+) -> tuple[Verdict, str]:
+    """Validates MIME/structure and scans bytes; never marks unscanned or invalid uploads CLEAN."""
+    from app.phr.file_validation import InvalidDocument, inspect_upload
+
+    if not isinstance(data, (bytes, bytearray)) or len(data) == 0 or len(data) > max_bytes:
+        return Verdict.INFECTED, "INVALID_SIZE"
+    try:
+        inspect_upload(mime, bytes(data))
+    except InvalidDocument:
+        return Verdict.INFECTED, "INVALID_DOCUMENT_STRUCTURE"
+    except RuntimeError:
+        return Verdict.UNAVAILABLE, "PARSER_UNAVAILABLE"
+
+    verdict = scan(scanner, bytes(data))
+    if verdict == Verdict.CLEAN:
+        return Verdict.CLEAN, "CLEAN"
+    if verdict == Verdict.INFECTED:
+        return Verdict.INFECTED, "MALWARE_DETECTED"
+    return Verdict.UNAVAILABLE, "SCANNER_UNAVAILABLE"

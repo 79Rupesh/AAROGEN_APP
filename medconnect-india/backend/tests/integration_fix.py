@@ -13,6 +13,97 @@ from app.main import app
 from integration_stage import start, ORIGIN, ROOT, api_env, clean_env, free_port, launch
 
 
+@pytest.mark.asyncio
+async def test_qa_final_missing_session_contracts():
+    """TEST ONLY. ASGI only, inside the disposable parity cluster, no remote targets."""
+    import re
+    from urllib.parse import urlsplit
+    from uuid import uuid4
+    from app.booking.app import create_app as create_booking_app
+
+    db = urlsplit(os.environ["DATABASE_URL"])
+    assert os.environ.get("ENVIRONMENT") == "testing"
+    assert db.hostname == "127.0.0.1" and db.path == "/aarogen_auth004_test"
+    for label,service in (("main",app),("booking",create_booking_app())):
+        count = 0
+        unexpected = []
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=service),
+                                     base_url="http://127.0.0.1",trust_env=False) as local:
+            for path,operations in service.openapi()["paths"].items():
+                for verb,op in operations.items():
+                    if not any("HTTPBearer" in s for s in op.get("security",[])):
+                        continue
+                    # No identity, no body, no state-changing data. Route templates only in output.
+                    assert path.startswith("/api/v1/")
+                    target = re.sub(r"\{[^}]+\}",lambda _: str(uuid4()),path)
+                    local.cookies.clear()
+                    result = await local.request(verb.upper(),target,follow_redirects=False)
+                    count += 1
+                    if result.status_code not in (401,403):
+                        unexpected.append((verb,path,result.status_code))
+        print("TEST ONLY missing session",label,count,"checked",len(unexpected),"unexpected")
+        assert count > 0 and not unexpected, unexpected
+
+
+@pytest.mark.asyncio
+async def test_qa_final_projected_bills(monkeypatch):
+    """Check the separately mounted patient billing handler on the TEST ONLY edge."""
+    from urllib.parse import urlsplit
+    from app import integration
+    db = urlsplit(os.environ["DATABASE_URL"])
+    assert db.hostname == "127.0.0.1" and db.path == "/aarogen_auth004_test"
+    assert os.environ["ENVIRONMENT"] == "testing"
+    monkeypatch.delenv("MIGRATION_DATABASE_URL", raising=False)
+    import json
+    safe = api_env()
+    for name in ("CORS_ORIGINS","ALLOWED_HOSTS"):
+        safe[name] = json.loads(safe[name])
+    monkeypatch.setattr(integration, "settings", Settings(_env_file=None, **safe))
+    service = integration.create_app()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=service),
+                                 base_url="http://127.0.0.1",trust_env=False) as client:
+        response = await client.get("/api/v1/patients/me/bills")
+        assert response.status_code == 401
+        assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_qa_final_directory_and_branch_boundaries():
+    """Public reads, unknown identifiers and missing grants in the disposable fixture."""
+    from urllib.parse import urlsplit
+    from uuid import uuid4
+    from app.booking.app import create_app as create_booking_app
+    from app.branch_sandbox.app import create_branch_sandbox_app
+    from app.core.database import AsyncSessionLocal
+
+    db = urlsplit(os.environ["DATABASE_URL"])
+    assert os.environ.get("ENVIRONMENT") == "testing"
+    assert db.hostname == "127.0.0.1" and db.path == "/aarogen_auth004_test"
+    lab,site=uuid4(),uuid4()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_booking_app()),
+                                 base_url="http://127.0.0.1",trust_env=False) as client:
+        prefix="/api/v1/lab-booking"
+        version=await client.get(prefix+"/mobile/version")
+        assert version.status_code==200
+        assert version.json()["external_delivery"]=="BLOCKED"
+        assert version.json()["latest"]>=version.json()["minimum"]
+        missing=await client.get(prefix+"/directory",params={
+            "laboratory_id":str(lab),"q":"TEST ONLY","offset":0,"limit":1})
+        assert missing.status_code==200 and missing.json()==[]
+        for invalid in ({"latitude":0},{"offset":-1},{"limit":0},{"limit":101}):
+            assert (await client.get(prefix+"/directory",params=invalid)).status_code==422
+        catalog=prefix+f"/labs/{lab}/branches/{site}/catalog"
+        assert (await client.get(catalog,params={"day":"invalid"})).status_code==422
+        assert (await client.get("/api/v1/prescriptions/verify/"+uuid4().hex)).status_code==404
+    sandbox=create_branch_sandbox_app(AsyncSessionLocal)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=sandbox),
+                                 base_url="http://127.0.0.1",trust_env=False) as client:
+        branch=f"/sandbox/laboratories/{lab}/branches/{site}"
+        assert (await client.get(branch+"/handoffs")).status_code==401
+        revoke=branch+f"/pathologist-assignments/{uuid4()}/revoke"
+        assert (await client.post(revoke,json={"reason":"TEST ONLY"})).status_code==401
+
+
 def test_settings_and_route_ownership(monkeypatch):
     monkeypatch.delenv("MIGRATION_DATABASE_URL",raising=False)
     safe=api_env()
@@ -57,6 +148,9 @@ def test_roles_and_worker_restart():
 
 @pytest.mark.skipif(not os.environ.get("BIFIX_NGINX"),reason="Approved portable Nginx path required")
 def test_tls_edge(tmp_path):
+    if os.environ.get("RELEASE001_WEB_ROOT"):
+        from release001_web import smoke
+        smoke(tmp_path,Path(os.environ["RELEASE001_WEB_ROOT"]).resolve(strict=True))
     with ExitStack() as stack:
         web=free_port()
         launch(stack,tmp_path,"vite",["node","node_modules/vite/bin/vite.js","preview","--host","127.0.0.1",

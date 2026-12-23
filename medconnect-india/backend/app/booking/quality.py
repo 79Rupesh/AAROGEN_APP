@@ -31,6 +31,7 @@ class Policy(Input):
     z_min: float | None = None
     z_max: float | None = None
     warning: Literal["HOLD","ACCEPT_WITH_AUDIT"]
+    escalation_category: str | None = Field(default=None,pattern=r"^[A-Z][A-Z0-9_]{1,39}$")
     failure: Literal["HOLD","REPEAT_CONTROLS"]
     effective: AwareDatetime
     review: AwareDatetime
@@ -221,8 +222,20 @@ async def transition(lab:UUID,policy:UUID,stage:Literal["PENDING_APPROVAL","APPR
     return {"id":policy,"stage":stage}
 
 
+async def current_policy(db,lab,site,serial,code):
+    policy=await one(db,"""SELECT id,stage,spec FROM booking_sandbox.quality_policy WHERE lab=:lab
+        AND activated IS NOT NULL AND (site IS NULL OR site=:site) AND (serial IS NULL OR serial=:serial)
+        AND (code IS NULL OR code=:code) ORDER BY (code IS NOT NULL) DESC,(serial IS NOT NULL) DESC,
+        (site IS NOT NULL) DESC,activated DESC,id LIMIT 1""",lab=lab,site=site,serial=serial,code=code)
+    if policy and policy["stage"]=="ACTIVE":
+        spec=Policy.model_validate(policy["spec"])
+        if spec.effective<=datetime.now(timezone.utc)<spec.review:
+            return policy
+    return None
+
+
 async def evaluate(db,lab,site,result,user,report=None,*,trace=None):
-    source=await one(db,"""SELECT s.serial,r.parameter_code,b.revoked_at FROM booking_sandbox.result_source s
+    source=await one(db,"""SELECT s.serial,r.parameter_code,r.flag,b.revoked_at FROM booking_sandbox.result_source s
         JOIN test_results r ON (r.tenant_id,r.id)=(s.lab,s.result)
         JOIN booking_sandbox.analyzer_binding b ON (b.lab,b.site,b.serial)=(s.lab,s.site,s.serial)
         WHERE s.lab=:lab AND s.site=:site AND s.result=:r
@@ -267,6 +280,14 @@ async def evaluate(db,lab,site,result,user,report=None,*,trace=None):
                         reason="QC warning held by approved policy"; break
                 elif run["status"]!="IN_CONTROL":
                     reason="Failed QC: "+spec.failure; break
+    if not reason and source["flag"]=="CRITICAL_PANIC":
+        if not spec.escalation_category or not await one(db,"""SELECT y.ticket FROM booking_sandbox.safety_review y
+            JOIN booking_sandbox.safety_review x ON y.ticket=x.ticket AND x.revision=1
+            WHERE y.lab=:l AND y.site=:s AND y.result=:r AND y.policy=:p AND y.stage='REVIEWED'
+              AND y.category=:c AND NOT EXISTS (SELECT FROM booking_sandbox.observation_history h
+              WHERE h.result=y.result AND h.at>x.at) LIMIT 1""",
+            l=lab,s=site,r=result,p=policy["id"],c="ESCALATION_"+spec.escalation_category):
+            reason="Independent escalation review under the current approved policy required"
     await execute(db,"""INSERT INTO booking_sandbox.quality_decision(lab,site,result,policy,report,actor,outcome,evidence)
         VALUES(:lab,:site,:r,:p,:report,:actor,:outcome,CAST(:evidence AS jsonb))""",
         lab=lab,site=site,r=result,p=policy["id"] if policy else None,report=report,actor=user.id,

@@ -1,11 +1,11 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, UploadCloud } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { DocumentList } from "@/components/phr/DocumentList";
 import { SecureDocumentViewerModal } from "@/components/phr/SecureDocumentViewerModal";
-import { ApiError, getCookie } from "@/lib/api/client";
+import { ApiError, apiFetch, phrSandboxEnabled } from "@/lib/api/client";
 import { endpoints } from "@/lib/api/endpoints";
 import type { MedicalDocumentSummary } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/AuthContext";
@@ -27,9 +27,74 @@ const DOC_CATEGORIES = [
   "Other Medical PDF",
 ];
 
+function encodeFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    const fail = () => reject(new Error("Could not read the selected file."));
+    reader.onerror = reader.onabort = fail;
+    reader.onload = () => {
+      const data = String(reader.result).split(",")[1];
+      if (!data) return fail();
+      resolve(data);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+interface VaultRow {
+  document_id: string;
+  title: string;
+  provenance: string;
+  content_type: string;
+  record_date?: string;
+  verification_status?: MedicalDocumentSummary["verification_status"];
+}
+
+function mapDocument(row: VaultRow): MedicalDocumentSummary {
+  if (typeof row?.document_id !== "string" || !row.document_id ||
+      typeof row.title !== "string" || typeof row.content_type !== "string") {
+    throw new Error("Invalid document listing");
+  }
+  return {
+    id: row.document_id, file_name: row.title, mime_type: row.content_type,
+    uploaded_at: row.record_date ?? "",
+    source_type: row.provenance === "PATIENT_UPLOADED" ? "PATIENT_UPLOAD" :
+      row.provenance === "LAB_SIGNED" ? "LAB" : row.provenance === "DOCTOR_AUTHORED" ? "DOCTOR" : "PHR",
+    verification_status: row.verification_status ?? "PENDING",
+  };
+}
+
 export function PatientDocumentsPage() {
   const { user } = useAuth();
-  const [documents, setDocuments] = useState<MedicalDocumentSummary[]>([]);
+  const subject = user?.global_patient_id;
+  return <PatientDocuments key={subject} subject={subject}/>;
+}
+
+function PatientDocuments({subject}: {subject?: string | null}) {
+  const retryKey = useRef<string | null>(null);
+  const pending = useRef(false);
+  const [documents, setDocuments] = useState<MedicalDocumentSummary[] | null>(null);
+  const [listError, setListError] = useState(false);
+  const [listing, setListing] = useState({offset:0});
+  const loadPage = (offset:number) => {
+    setDocuments(null);
+    setListError(false);
+    setListing({offset});
+  };
+  useEffect(() => {
+    if (!subject || !phrSandboxEnabled) return;
+    const controller = new AbortController();
+    const path = endpoints.phrSandboxPlanned.documents(encodeURIComponent(subject));
+    const query = listing.offset ? `?offset=${listing.offset}` : "";
+    void apiFetch<VaultRow[]>(path + query, {
+      signal:controller.signal, cache:"no-store", redirect:"error",
+    }).then(rows => {
+      if (!controller.signal.aborted) setDocuments(rows.map(mapDocument));
+    }).catch(() => {
+      if (!controller.signal.aborted) setListError(true);
+    });
+    return () => controller.abort();
+  }, [subject, listing]);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [docType, setDocType] = useState(DOC_CATEGORIES[0]);
   const [uploading, setUploading] = useState(false);
@@ -49,6 +114,7 @@ export function PatientDocumentsPage() {
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    retryKey.current = null;
     setUploadError(null);
     setUploadSuccess(null);
     const file = e.target.files?.[0] ?? null;
@@ -67,7 +133,9 @@ export function PatientDocumentsPage() {
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFile || !user?.id) return;
+    if (!selectedFile || !subject || !phrSandboxEnabled || pending.current) return;
+    pending.current = true;
+    const form = e.currentTarget;
 
     setUploading(true);
     setProgress(25);
@@ -75,54 +143,34 @@ export function PatientDocumentsPage() {
     setUploadSuccess(null);
 
     try {
-      const formData = new FormData();
-      formData.append("file", selectedFile);
-      formData.append("document_type", docType);
-
-      const headers = new Headers();
-      const csrf = getCookie("csrf_token");
-      if (csrf) headers.set("X-CSRF-Token", csrf);
-
+      retryKey.current ??= crypto.randomUUID();
+      const content = await encodeFile(selectedFile);
       setProgress(60);
-      const res = await fetch(
-        `/api/v1${endpoints.phrSandboxPlanned.uploadDocument(user.id)}`,
+      const uploaded = await apiFetch<Partial<MedicalDocumentSummary> & {document_id?:string}>(
+        endpoints.phrSandboxPlanned.uploadDocument(encodeURIComponent(subject)),
         {
           method: "POST",
-          headers,
-          body: formData,
-          credentials: "include",
+          headers: {"Idempotency-Key":retryKey.current},
+          body: JSON.stringify({title:docType, category:"PATIENT_UPLOAD", content_type:selectedFile.type,
+            filename:selectedFile.name, file_base64:content}),
+          cache:"no-store",
+          redirect:"error",
         }
       );
-
-      if (!res.ok) {
-        let msg = `Upload failed (HTTP ${res.status}).`;
-        try {
-          const data = (await res.json()) as { detail?: string };
-          if (data?.detail) msg = data.detail;
-        } catch {
-          // ignore
-        }
-        throw new ApiError(msg, res.status);
-      }
-
-      const uploaded = (await res.json()) as MedicalDocumentSummary;
+      const id = uploaded.document_id || uploaded.id;
+      if (!id) throw new Error("The server did not confirm document storage.");
+      retryKey.current = null;
+      form.querySelector<HTMLInputElement>("#doc-file")!.value = "";
       setProgress(100);
-      setDocuments((prev) => [
-        {
-          ...uploaded,
-          file_name: uploaded.file_name || selectedFile.name,
-          mime_type: uploaded.mime_type || selectedFile.type,
-          source_type: "PATIENT_UPLOAD",
-          verification_status: "UNVERIFIED",
-          uploaded_at: uploaded.uploaded_at || new Date().toISOString(),
-        },
-        ...prev,
-      ]);
+      loadPage(0);
       setSelectedFile(null);
-      setUploadSuccess("Document uploaded to VAULT-002 and marked UNVERIFIED pending clinical verification.");
+      // The server stores the selected category as the title, not the local filename.
+      setUploadSuccess(selectedFile.name);
     } catch (err) {
       const status = err instanceof ApiError ? err.status : undefined;
-      if (status === 404 || status === 501) {
+      if (status === 503) {
+        setUploadError("Document storage is unavailable. Retry when service is restored.");
+      } else if (status === 404 || status === 501) {
         setUploadError(
           "VAULT-002 upload route (/phr/patients/{id}/documents/upload) is implemented in sandbox and awaiting production router activation."
         );
@@ -130,6 +178,7 @@ export function PatientDocumentsPage() {
         setUploadError(err instanceof Error ? err.message : "Document upload failed.");
       }
     } finally {
+      pending.current = false;
       setUploading(false);
     }
   };
@@ -148,7 +197,9 @@ export function PatientDocumentsPage() {
           </span>
         </div>
 
-        <form onSubmit={handleUpload} className="space-y-4">
+        {!phrSandboxEnabled || !subject ? (
+          <p role="status">Secure upload is unavailable for this account or environment.</p>
+        ) : <form onSubmit={handleUpload} className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="doc-category" className="block text-xs font-semibold text-aarogen-navy">
@@ -157,7 +208,8 @@ export function PatientDocumentsPage() {
               <select
                 id="doc-category"
                 value={docType}
-                onChange={(e) => setDocType(e.target.value)}
+                disabled={uploading}
+                onChange={(e) => { retryKey.current = null; setDocType(e.target.value); }}
                 className="mt-1 w-full rounded-lg border border-aarogen-border bg-white px-3 py-2 text-sm"
               >
                 {DOC_CATEGORIES.map((c) => (
@@ -174,6 +226,7 @@ export function PatientDocumentsPage() {
               </label>
               <input
                 id="doc-file"
+                disabled={uploading}
                 type="file"
                 accept=".pdf,image/png,image/jpeg"
                 onChange={handleFileChange}
@@ -202,7 +255,8 @@ export function PatientDocumentsPage() {
 
           {uploadSuccess && (
             <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
-              {uploadSuccess}
+              <span className="break-all">{uploadSuccess}</span>
+              <p>Document uploaded to VAULT-002 and marked UNVERIFIED pending clinical verification.</p>
             </div>
           )}
 
@@ -210,16 +264,26 @@ export function PatientDocumentsPage() {
             <UploadCloud className="h-4 w-4" aria-hidden="true" />
             <span>Upload Document</span>
           </Button>
-        </form>
+        </form>}
       </Card>
 
-      <Card title="My Medical Documents" subtitle="Verified clinical files and patient uploads">
-        <DocumentList documents={documents} />
+      <Card title="My Medical Documents" subtitle="Clinical files and patient uploads">
+        {!phrSandboxEnabled || !subject ? <p>Document history unavailable.</p> :
+          listError ? <div role="alert">Could not load documents. <button type="button"
+            onClick={() => loadPage(listing.offset)}>Retry</button></div> :
+          documents === null ? <p role="status">Loading documents…</p> :
+          <>
+            <DocumentList documents={documents} onView={setViewerDoc} />
+            {listing.offset > 0 && <Button type="button"
+              onClick={() => loadPage(listing.offset - 25)}>Previous documents</Button>}
+            {documents.length === 25 && <Button type="button"
+              onClick={() => loadPage(listing.offset + 25)}>Next documents</Button>}
+          </>}
       </Card>
 
-      {viewerDoc && user?.id && (
+      {viewerDoc && subject && (
         <SecureDocumentViewerModal
-          patientId={user.id}
+          patientId={subject}
           documentId={viewerDoc.id}
           title={viewerDoc.file_name}
           onClose={() => setViewerDoc(null)}

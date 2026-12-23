@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
+import { plausibleEmail } from "@/lib/auth/accountInput";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { getDefaultRouteForUser } from "@/lib/auth/navigation";
@@ -14,6 +15,7 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const pending = useRef(false);
 
   if (isAuthenticated && user) {
     const from = (location.state as { from?: string } | null)?.from;
@@ -22,6 +24,7 @@ export function LoginPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (pending.current) return;
     setError(null);
     clearAuthError();
 
@@ -30,16 +33,25 @@ export function LoginPage() {
       return;
     }
 
-    setSubmitting(true);
-    const result = await login(email, password);
-    setSubmitting(false);
-
-    if (!result.success || !result.user) {
-      setError(result.error || "Sign-in failed.");
+    if (!plausibleEmail(email)) {
+      setError("Enter a valid email address.");
       return;
     }
-
-    navigate(getDefaultRouteForUser(result.user), { replace: true });
+    pending.current = true;
+    setSubmitting(true);
+    try {
+      const result = await login(email.trim(), password);
+      if (!result.success || !result.user) {
+        setError(result.error || "Sign-in failed.");
+        return;
+      }
+      navigate(getDefaultRouteForUser(result.user), { replace: true });
+    } catch {
+      setError("Unable to confirm sign-in. Check your connection and try again.");
+    } finally {
+      pending.current = false;
+      setSubmitting(false);
+    }
   };
 
   const displayError = error || authError;

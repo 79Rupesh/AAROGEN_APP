@@ -112,6 +112,9 @@ async def _resolve_authorized_branches(
                 FROM branch_sandbox.branch_memberships
                 WHERE laboratory_id = :lab AND user_id = :uid
                   AND status = 'ACTIVE' AND revoked_at IS NULL
+                  AND starts_at <= now()
+                  AND branch_id IN (SELECT id FROM branch_sandbox.laboratory_branches
+                                    WHERE laboratory_id = :lab AND status = 'ACTIVE')
                   AND (ends_at IS NULL OR ends_at > now())
                 """
             ),
@@ -242,6 +245,13 @@ async def create_payment_order(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    _require_isolated_testing()
+    # Use the latest committed balance after pending manual payment/void writers.
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:inv_key, 0))"),
+        {"inv_key": str(invoice_id)},
+    )
+
     inv = await _load_authorized_invoice(
         db,
         invoice_id=invoice_id,
@@ -249,21 +259,8 @@ async def create_payment_order(
         user=user,
         require_patient_owner=True,
     )
-    if inv["is_voided"]:
-        raise HTTPException(409, "Cannot create payment order for cancelled invoice")
 
     due_minor = to_minor_units(inv["total"]) - to_minor_units(inv["paid"])
-    if due_minor <= 0:
-        raise HTTPException(409, "Invoice has no outstanding balance")
-
-    req_sha = _canonical_sha256({
-        "op": "create_payment_order",
-        "tenant_id": str(data.laboratory_id),
-        "invoice_id": str(invoice_id),
-        "actor_id": str(user.id),
-        "amount_minor": due_minor,
-    })
-
     existing = (
         (
             await db.execute(
@@ -281,13 +278,10 @@ async def create_payment_order(
         .first()
     )
     if existing:
-        if (
-            existing["invoice_id"] != invoice_id
-            or existing["created_by"] != user.id
-            or existing["amount_minor"] != due_minor
-            or (existing["request_sha256"] and existing["request_sha256"] != req_sha)
-        ):
-            raise HTTPException(409, "Idempotency key already bound to another invoice, actor, or amount")
+        if existing["invoice_id"] != invoice_id or existing["created_by"] != user.id:
+            raise HTTPException(409, "Idempotency key already bound to another invoice or actor")
+        if due_minor > 0 and existing["amount_minor"] != due_minor:
+            raise HTTPException(409, "Idempotency key already bound to another amount")
         return {
             "id": existing["id"],
             "amount": str(from_minor_units(existing["amount_minor"])),
@@ -297,6 +291,19 @@ async def create_payment_order(
             "provider_order_ref": existing["provider_order_ref"],
             "status": existing["status"],
         }
+
+    if inv["is_voided"]:
+        raise HTTPException(409, "Cannot create payment order for cancelled invoice")
+    if due_minor <= 0:
+        raise HTTPException(409, "Invoice has no outstanding balance")
+
+    req_sha = _canonical_sha256({
+        "op": "create_payment_order",
+        "tenant_id": str(data.laboratory_id),
+        "invoice_id": str(invoice_id),
+        "actor_id": str(user.id),
+        "amount_minor": due_minor,
+    })
 
     order_id = uuid4()
     gw = _gateway.create_order(internal_order_id=order_id, amount_minor=due_minor, currency="INR")
@@ -405,7 +412,7 @@ async def verify_payment_order(
         await db.commit()
         return result
 
-    await db.execute(
+    updated = await db.execute(
         text(
             """
             UPDATE finance_payment_orders
@@ -415,6 +422,8 @@ async def verify_payment_order(
         ),
         {"status": gw_res.status, "tx": gw_res.provider_tx_ref, "oid": order_id},
     )
+    if updated.rowcount != 1:
+        raise HTTPException(409, "Payment already finalized. Reload payment history.")
     await db.commit()
     return {"payment_order_id": order_id, "status": gw_res.status}
 
@@ -500,40 +509,62 @@ async def synthetic_payment_webhook(
         raise HTTPException(404, "Payment order not found")
     if order["amount_minor"] != amount_minor or order["currency"] != currency:
         raise HTTPException(409, "Webhook amount/currency mismatch")
+    # Claim the signed event in the very same transaction as its effects.
+    # The initial replay read can miss another uncommitted transaction.
+    claimed = await db.scalar(
+        text("""
+            INSERT INTO finance_payment_events (
+                tenant_id, payment_order_id, provider, provider_event_id, event_type,
+                provider_tx_ref, amount_minor, currency, signature_verified, payload_sha256
+            ) VALUES (
+                :lab, :oid, 'synthetic', :eid, :kind, :tx, :amt, 'INR', true, :sha
+            ) ON CONFLICT (provider, provider_event_id) DO NOTHING RETURNING id
+        """),
+        {"lab": laboratory_id, "oid": order["id"], "eid": event_id, "kind": event_type,
+         "tx": provider_tx_ref, "amt": amount_minor, "sha": payload_sha},
+    )
+    if claimed is None:
+        existing = await db.scalar(
+            text("""SELECT payload_sha256 FROM finance_payment_events
+                WHERE tenant_id=:lab AND payment_order_id=:oid
+                AND provider='synthetic' AND provider_event_id=:eid"""),
+            {"lab": laboratory_id, "oid": order["id"], "eid": event_id},
+        )
+        if existing != payload_sha:
+            raise HTTPException(409, "Conflicting duplicate webhook event payload")
+        return {"accepted": True, "duplicate": True}
+
     if event_type == "PAYMENT_CAPTURED":
-        await record_captured_payment(
+        cap_res = await record_captured_payment(
             db,
             tenant_id=laboratory_id,
             payment_order_id=order["id"],
             provider_tx_ref=provider_tx_ref,
             actor_id=order["created_by"],
-            event_id=event_id,
-            payload_sha256=payload_sha,
             allow_reconciliation_exception=True,
         )
-    else:
-        await db.execute(
-            text(
-                """
-                INSERT INTO finance_payment_events (
-                    tenant_id, payment_order_id, provider, provider_event_id,
-                    event_type, provider_tx_ref, amount_minor, currency,
-                    signature_verified, payload_sha256
-                ) VALUES (
-                    :lab, :oid, 'synthetic', :eid,
-                    'PAYMENT_FAILED', :tx, :amt, 'INR', true, :sha
-                ) ON CONFLICT (provider, provider_event_id) DO NOTHING
-                """
+        # Record durable callback nonce if padded nonce length >= 12
+        from app.services.provider_callbacks import ProviderCallbackPayload, verify_and_record_durable_callback
+
+        nonce_val = event_id if len(event_id) >= 12 else f"evt-{event_id}"
+        cb_status = "PROVIDER_ACCEPTED" if cap_res.get("status") == "CAPTURED" else "FAILED"
+        cb_canonical = f"{ts}.{nonce_val}.synthetic_pay.{cb_status}".encode("utf-8")
+        import hmac as _hmac
+
+        cb_sig = _hmac.new(secret_bytes, cb_canonical, hashlib.sha256).hexdigest()
+        await verify_and_record_durable_callback(
+            db,
+            ProviderCallbackPayload(
+                provider_id="synthetic_pay",
+                status=cb_status,
+                epoch=ts,
+                nonce=nonce_val[:64],
+                signature=cb_sig,
             ),
-            {
-                "lab": laboratory_id,
-                "oid": order["id"],
-                "eid": event_id,
-                "tx": provider_tx_ref,
-                "amt": amount_minor,
-                "sha": payload_sha,
-            },
+            secret_bytes,
+            now_epoch=ts,
         )
+    else:
         await db.execute(
             text(
                 """
@@ -805,7 +836,7 @@ async def review_refund(
                     """
                     SELECT id, branch_id, requested_by, status
                     FROM finance_refund_requests
-                    WHERE id = :rid
+                    WHERE id = :rid FOR UPDATE
                     """
                 ),
                 {"rid": refund_id},
@@ -816,6 +847,8 @@ async def review_refund(
     )
     if not row or row["status"] not in {"REQUESTED", "UNDER_REVIEW"}:
         raise HTTPException(404, "Refund request not found or not reviewable")
+    if row["status"] == "UNDER_REVIEW" and data.action == "UNDER_REVIEW":
+        raise HTTPException(409, "Refund already under review")
     if row["requested_by"] == user.id:
         raise HTTPException(403, "Segregation of duties: requester cannot review own refund")
     allowed = await _resolve_authorized_branches(db, user_id=user.id, laboratory_id=laboratory_id)
@@ -890,6 +923,23 @@ async def approve_refund(
             headers={"X-Aarogen-Step-Up": "required"},
         )
 
+    refund_branch = await db.scalar(
+        text("SELECT branch_id FROM finance_refund_requests WHERE id = :rid"),
+        {"rid": refund_id},
+    )
+    if refund_branch is not None and await db.scalar(text("SELECT to_regclass('branch_sandbox.laboratory_branches') IS NOT NULL")):
+        branch_ok = await db.scalar(
+            text(
+                """
+                SELECT 1 FROM branch_sandbox.laboratory_branches
+                WHERE id = :br AND laboratory_id = :lab AND status = 'ACTIVE'
+                """
+            ),
+            {"br": refund_branch, "lab": laboratory_id},
+        )
+        if not branch_ok:
+            raise HTTPException(409, "Refund branch is not active or does not belong to this laboratory")
+
     res = await execute_refund_approval(
         db,
         tenant_id=laboratory_id,
@@ -900,7 +950,7 @@ async def approve_refund(
     )
     await record_audit_event(
         db,
-        "REFUND_COMPLETED",
+        "REFUND_APPROVAL_REPLAY" if res["already_completed"] else "REFUND_COMPLETED",
         user_id=user.id,
         laboratory_id=laboratory_id,
         details={"refund": str(refund_id)},
@@ -1271,17 +1321,32 @@ async def import_settlement_batch(
             po_id = None
             item_branch = branch_id
             discrepancies += 1
-        elif int(po["amount_minor"]) != settled_minor + line_fee_minor:
-            match_status = "AMOUNT_MISMATCH"
-            expected_minor = int(po["amount_minor"])
-            po_id = po["id"]
-            item_branch = po["branch_id"] or branch_id
-            discrepancies += 1
+        elif branch_id is not None and po["branch_id"] is not None and po["branch_id"] != branch_id:
+            raise HTTPException(403, f"Transaction {line.provider_tx_ref} belongs to another branch")
         else:
-            match_status = "MATCHED"
-            expected_minor = int(po["amount_minor"])
-            po_id = po["id"]
-            item_branch = po["branch_id"] or branch_id
+            already_settled = await db.scalar(
+                text(
+                    """
+                    SELECT 1 FROM finance_settlement_items
+                    WHERE provider_tx_ref = :tx AND match_status IN ('MATCHED', 'RESOLVED')
+                    LIMIT 1
+                    """
+                ),
+                {"tx": line.provider_tx_ref},
+            )
+            if already_settled:
+                raise HTTPException(409, f"Transaction {line.provider_tx_ref} already settled in another batch")
+            if int(po["amount_minor"]) != settled_minor + line_fee_minor:
+                match_status = "AMOUNT_MISMATCH"
+                expected_minor = int(po["amount_minor"])
+                po_id = po["id"]
+                item_branch = po["branch_id"] or branch_id
+                discrepancies += 1
+            else:
+                match_status = "MATCHED"
+                expected_minor = int(po["amount_minor"])
+                po_id = po["id"]
+                item_branch = po["branch_id"] or branch_id
 
         await db.execute(
             text(
@@ -1373,7 +1438,7 @@ async def resolve_settlement_discrepancy(
             await db.execute(
                 text(
                     """
-                    SELECT id, branch_id, expected_minor, settled_minor, fee_minor, match_status
+                    SELECT id, batch_id, branch_id, expected_minor, settled_minor, fee_minor, match_status
                     FROM finance_settlement_items
                     WHERE id = :iid
                     FOR UPDATE
@@ -1402,8 +1467,23 @@ async def resolve_settlement_discrepancy(
         ),
         {"note": data.resolution_note.strip(), "uid": user.id, "iid": item_id},
     )
+    remaining_open = await db.scalar(
+        text(
+            """
+            SELECT count(*) FROM finance_settlement_items
+            WHERE batch_id = :bid
+              AND match_status IN ('MISSING_INTERNAL', 'MISSING_PROVIDER', 'AMOUNT_MISMATCH', 'UNMATCHED_REFUND')
+            """
+        ),
+        {"bid": row["batch_id"]},
+    ) or 0
+    if remaining_open == 0:
+        await db.execute(
+            text("UPDATE finance_settlement_batches SET status = 'RECONCILED' WHERE id = :bid"),
+            {"bid": row["batch_id"]},
+        )
     await db.commit()
-    return {"id": item_id, "match_status": "RESOLVED"}
+    return {"id": item_id, "match_status": "RESOLVED", "batch_status": "RECONCILED" if remaining_open == 0 else "DISCREPANCY"}
 
 
 @router.get("/laboratories/{laboratory_id}/summary")

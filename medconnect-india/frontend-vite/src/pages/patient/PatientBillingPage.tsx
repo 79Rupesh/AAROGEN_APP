@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Card } from "@/components/ui/Card";
 import { EmptyState, ErrorState, LoadingState } from "@/components/ui/States";
 import { apiFetch } from "@/lib/api/client";
@@ -66,64 +66,108 @@ export function PatientBillingPage() {
   const [refundTarget, setRefundTarget] = useState<PaymentOrderItem | null>(null);
   const [refundAmount, setRefundAmount] = useState("");
   const [refundReason, setRefundReason] = useState("");
+  const loadEpochRef = useRef(0);
+  const active = useRef(false);
+  const locked = useRef(false);
+  const attempts = useRef(new Map<string,string>());
+  const attempt = (intent: string) => {
+    const key = attempts.current.get(intent) ?? crypto.randomUUID();
+    attempts.current.set(intent, key);
+    return key;
+  };
 
   const loadAll = useCallback(async () => {
+    const epoch = ++loadEpochRef.current;
     setLoading(true);
     setError(null);
     try {
       const [billsData, ordersData, refundsData] = await Promise.all([
         apiFetch<PatientBill[]>(endpoints.patients.bills),
-        apiFetch<PaymentOrderItem[]>(endpoints.finance.myPaymentOrders).catch(() => []),
-        apiFetch<RefundItem[]>(endpoints.finance.myRefunds).catch(() => []),
+        apiFetch<PaymentOrderItem[]>(endpoints.finance.myPaymentOrders),
+        apiFetch<RefundItem[]>(endpoints.finance.myRefunds),
       ]);
+      if (epoch !== loadEpochRef.current) return;
       setBills(Array.isArray(billsData) ? billsData : []);
       setOrders(Array.isArray(ordersData) ? ordersData : []);
       setRefunds(Array.isArray(refundsData) ? refundsData : []);
     } catch (err) {
+      if (epoch !== loadEpochRef.current) return;
       setError(err instanceof Error ? err.message : "Failed to load patient invoices.");
     } finally {
-      setLoading(false);
+      if (epoch === loadEpochRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
+    active.current = true;
     void loadAll();
+    return () => {
+      active.current = false;
+      ++loadEpochRef.current;
+    };
   }, [loadAll]);
 
   const handleSyntheticCheckout = async (bill: PatientBill) => {
+    if (locked.current) return;
+    locked.current = true;
     setBusyId(bill.id);
     setError(null);
     setNotice(null);
     try {
-      const idempotencyKey = `web-${bill.id}-${Date.now()}`;
-      const order = await apiFetch<{ id: string; status: string }>(
-        endpoints.finance.createPaymentOrder(bill.id),
-        {
-          method: "POST",
-          body: JSON.stringify({ idempotency_key: idempotencyKey, laboratory_id: bill.tenant_id }),
-        }
+      let pendingOrder = orders.find(
+        (po) => po.invoice_id === bill.id && (po.status === "PENDING" || po.status === "CREATED" || po.status === "AUTHORIZED")
       );
+      if (!pendingOrder) {
+        const latestOrders = await apiFetch<PaymentOrderItem[]>(endpoints.finance.myPaymentOrders);
+        pendingOrder = (Array.isArray(latestOrders) ? latestOrders : []).find(
+          (po) => po.invoice_id === bill.id && (po.status === "PENDING" || po.status === "CREATED" || po.status === "AUTHORIZED")
+        );
+      }
+      if (!active.current) return;
+      const orderId = pendingOrder
+        ? pendingOrder.id
+        : (
+            await apiFetch<{ id: string; status: string }>(
+              endpoints.finance.createPaymentOrder(bill.id),
+              {
+                method: "POST",
+                body: JSON.stringify({
+                  idempotency_key: attempt(bill.id),
+                  laboratory_id: bill.tenant_id,
+                }),
+              }
+            )
+          ).id;
+      if (!active.current) return;
       const verified = await apiFetch<{ status: string }>(
-        `${endpoints.finance.verifyPaymentOrder(order.id)}?laboratory_id=${encodeURIComponent(bill.tenant_id)}`,
+        `${endpoints.finance.verifyPaymentOrder(orderId)}?laboratory_id=${encodeURIComponent(bill.tenant_id)}`,
         {
           method: "POST",
           body: JSON.stringify({ simulated_outcome: outcome }),
         }
       );
+      if (!active.current) return;
+      attempts.current.delete(bill.id);
       setNotice(`TEST ONLY synthetic payment ${verified.status} for order ${bill.order_number}.`);
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Synthetic checkout failed.");
     } finally {
+      locked.current = false;
       setBusyId(null);
     }
   };
 
   const handleRecoverOrder = async (po: PaymentOrderItem, nextOutcome: "CAPTURED" | "FAILED") => {
+    if (locked.current) return;
+    locked.current = true;
     setBusyId(po.id);
     setError(null);
     setNotice(null);
     try {
+      if (!active.current) return;
       const verified = await apiFetch<{ status: string }>(
         `${endpoints.finance.verifyPaymentOrder(po.id)}?laboratory_id=${encodeURIComponent(po.tenant_id)}`,
         {
@@ -131,16 +175,21 @@ export function PatientBillingPage() {
           body: JSON.stringify({ simulated_outcome: nextOutcome }),
         }
       );
+      if (!active.current) return;
+      attempts.current.delete(po.invoice_id);
       setNotice(`TEST ONLY payment order ${po.order_number} updated to ${verified.status}.`);
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update payment order.");
     } finally {
+      locked.current = false;
       setBusyId(null);
     }
   };
 
   const handleViewReceipt = async (bill: PatientBill) => {
+    if (locked.current) return;
+    locked.current = true;
     setBusyId(bill.id);
     setError(null);
     try {
@@ -151,6 +200,7 @@ export function PatientBillingPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Verified receipt unavailable.");
     } finally {
+      locked.current = false;
       setBusyId(null);
     }
   };
@@ -158,6 +208,8 @@ export function PatientBillingPage() {
   const handleSubmitRefund = async (ev: React.FormEvent) => {
     ev.preventDefault();
     if (!refundTarget) return;
+    if (locked.current) return;
+    locked.current = true;
     setBusyId(refundTarget.id);
     setError(null);
     setNotice(null);
@@ -167,13 +219,15 @@ export function PatientBillingPage() {
         {
           method: "POST",
           body: JSON.stringify({
-            idempotency_key: `web-prf-${Date.now()}`,
+            idempotency_key: attempt(`refund-${refundTarget.id}`),
             payment_order_id: refundTarget.id,
             amount: refundAmount,
             reason: refundReason,
           }),
         }
       );
+      if (!active.current) return;
+      attempts.current.delete(`refund-${refundTarget.id}`);
       setNotice(`Refund request submitted (${res.status}).`);
       setRefundTarget(null);
       setRefundAmount("");
@@ -182,6 +236,7 @@ export function PatientBillingPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Refund request failed.");
     } finally {
+      locked.current = false;
       setBusyId(null);
     }
   };

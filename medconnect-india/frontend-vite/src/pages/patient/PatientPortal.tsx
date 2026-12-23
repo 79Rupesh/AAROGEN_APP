@@ -1,4 +1,4 @@
-import { Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes } from "react-router-dom";
 import { PortalShell } from "@/components/layout/PortalShell";
 import { PATIENT_NAV_GROUPS } from "@/lib/auth/navigation";
 import { PatientDashboardPage } from "./PatientDashboardPage";
@@ -29,6 +29,7 @@ export function PatientPortal() {
         <Route path="billing" element={<PatientBillingPage />} />
         <Route path="consent" element={<PatientConsentPage />} />
         <Route path="access-history" element={<PatientAccessHistoryPage />} />
+        <Route path="*" element={<Navigate to="/patient" replace />} />
       </Routes>
     </PortalShell>
   );

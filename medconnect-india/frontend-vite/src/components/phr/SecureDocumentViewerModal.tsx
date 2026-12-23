@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ErrorState, LoadingState } from "@/components/ui/States";
@@ -20,18 +20,26 @@ export function SecureDocumentViewerModal({
   onClose,
 }: SecureDocumentViewerModalProps) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const current = useRef<AbortController | null>(null);
+  const displayed = useRef<string | null>(null);
   const [mimeType, setMimeType] = useState<string>("application/pdf");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ message: string; status?: number } | null>(null);
 
   const fetchDocument = useCallback(async () => {
+    current.current?.abort();
+    const controller = new AbortController();
+    current.current = controller;
+    if (displayed.current) URL.revokeObjectURL(displayed.current);
+    displayed.current = null;
+    setBlobUrl(null);
     setLoading(true);
     setError(null);
 
     try {
       const grant = await apiFetch<DownloadGrantResponse>(
-        endpoints.phrSandboxPlanned.downloadGrant(patientId, documentId),
-        { method: "POST" }
+        endpoints.phrSandboxPlanned.downloadGrant(encodeURIComponent(patientId), encodeURIComponent(documentId)),
+        { method: "POST", signal:controller.signal, redirect:"error", cache:"no-store" }
       );
 
       if (!grant?.token) {
@@ -44,9 +52,11 @@ export function SecureDocumentViewerModal({
       if (csrf) headers.set("X-CSRF-Token", csrf);
 
       const res = await fetch(
-        `/api/v1${endpoints.phrSandboxPlanned.downloadDocument(patientId, documentId)}`,
+        endpoints.phrSandboxPlanned.downloadDocument(encodeURIComponent(patientId), encodeURIComponent(documentId)),
         {
           method: "GET",
+          signal:controller.signal,
+          redirect:"error",
           headers,
           credentials: "include",
           cache: "no-store",
@@ -64,15 +74,18 @@ export function SecureDocumentViewerModal({
         throw new ApiError(detail, res.status);
       }
 
-      const contentType = res.headers.get("content-type") || "application/pdf";
+      const contentType = res.headers.get("content-type")?.split(";")[0].toLowerCase();
+      if (!contentType || !["application/pdf","image/png","image/jpeg"].includes(contentType)) {
+        throw new Error("Unsupported secure document type.");
+      }
       const blob = await res.blob();
+      if (controller.signal.aborted) return;
       const objectUrl = URL.createObjectURL(blob);
+      displayed.current = objectUrl;
       setMimeType(contentType);
-      setBlobUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return objectUrl;
-      });
+      setBlobUrl(objectUrl);
     } catch (err) {
+      if (controller.signal.aborted) return;
       const status = err instanceof ApiError ? err.status : undefined;
       let message = err instanceof Error ? err.message : "Unable to open secure document.";
       if (status === 401) {
@@ -86,17 +99,16 @@ export function SecureDocumentViewerModal({
       }
       setError({ message, status });
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [patientId, documentId]);
 
   useEffect(() => {
     void fetchDocument();
     return () => {
-      setBlobUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return null;
-      });
+      current.current?.abort();
+      if (displayed.current) URL.revokeObjectURL(displayed.current);
+      displayed.current = null;
     };
   }, [fetchDocument]);
 

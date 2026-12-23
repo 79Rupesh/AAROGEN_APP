@@ -2,6 +2,7 @@
 import { chromium } from "@playwright/test";
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 const input = createInterface({input:process.stdin})[Symbol.asyncIterator]();
 const receive = async () => JSON.parse((await input.next()).value);
@@ -55,6 +56,11 @@ async function choose(role,group) {
 }
 try{
   await shown("input[name=email]");
+  const {version}=JSON.parse(readFileSync(new URL("../../apps/desktop/package.json",import.meta.url),"utf8"));
+  assert.equal(await p.locator("main.entry .badge").innerText(),"TEST ONLY · "+version);
+  const signIn = p.locator("main.entry .login input[type=email][name=email]");
+  assert(await signIn.isVisible());
+  console.log("TEST ONLY installed version badge",version);
   console.log("ready");
   assert(await p.locator("img[alt=AAROGEN]").evaluate(img=>img.complete&&img.naturalWidth>0));
   await denied("plugin:fs|read_file",{path:"fixture"});
@@ -82,7 +88,53 @@ try{
   await p.locator("#renew").click();
   await shown("#renew:enabled");
   await shown("p[role=status]");
-  await logout();
+  if (fixture.checkIdle) {
+    // Use real wall time. The app continues to make its own scope checks.
+    const observation = await p.evaluateHandle(() => {
+      const state = { input:0, start:Date.now(), ticks:0 };
+      const count = () => state.input++;
+      const interval = setInterval(() => state.ticks++,1000);
+      window.addEventListener("keydown", count);
+      window.addEventListener("pointerdown", count);
+      return {
+        measure:()=>[Date.now()-state.start,state.ticks,state.input,document.visibilityState,
+          !!document.querySelector("main.shell"),!!document.querySelector("main.entry")],
+        stop:()=>{
+          clearInterval(interval);
+          window.removeEventListener("keydown",count);
+          window.removeEventListener("pointerdown",count);
+        }
+      };
+    });
+    const idleStarted = performance.now();
+    console.log("TEST ONLY idle observation started");
+    let nextProbe=30000;
+    while (performance.now()-idleStarted < 330000 && !(await signIn.isVisible())) {
+      const since=performance.now()-idleStarted;
+      if(since>=nextProbe){
+        const sample=await observation.evaluate(probe=>probe.measure());
+        console.log("TEST ONLY idle elapsed ms, ticks, inputs, visibility, shell, entry", ...sample);
+        console.log("idleState");
+        console.log("TEST ONLY idle server revoked", await receive());
+        nextProbe+=30000;
+      }
+      await new Promise(resolve=>setTimeout(resolve, since<290000 ? 5000 : 500));
+    }
+    const sample=await observation.evaluate(probe=>probe.measure());
+    await observation.evaluate(probe=>probe.stop());
+    await observation.dispose();
+    assert.equal(sample[2],0);
+    assert(await signIn.isVisible());
+    const elapsed = Math.round(performance.now() - idleStarted);
+    console.log("TEST ONLY idle returned to sign-in ms",elapsed);
+    assert(elapsed >= 295000 && elapsed <= 330000);
+    await shown("#continue:enabled");
+    assert.equal(await p.locator("[data-group],[data-role],#inbox").count(),0);
+    assert.equal(await p.locator("input[name=password]").inputValue(),"");
+    await denied("dispatch",{action:{op:"current"}});
+  } else {
+    await logout();
+  }
   await confirm("logout");
   console.log("TEST ONLY booking, inbox navigation, refresh rotation and logout");
   for(const [index,role,group] of [[2,"OWNER","staff"],[4,"PHLEBOTOMIST","visits"],[7,"PATHOLOGIST","cases"],[5,"TECHNICIAN","bench"]]){

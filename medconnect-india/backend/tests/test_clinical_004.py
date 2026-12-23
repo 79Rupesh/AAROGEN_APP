@@ -394,6 +394,15 @@ async def test_clinical_004_end_to_end_lifecycle_and_security():
             )
             assert r_iss2.status_code == 200
             assert r_iss2.json()["status"] == "UNSIGNED_ISSUED"
+            # Begin a new doctor-write window without changing production throttles.
+            await asyncio.sleep(61)
+            base = f"/api/v1/doctors/prescriptions/{rx2['id']}"
+            reason = {"expected_version": 2, "reason": "TEST ONLY independent cancellation check"}
+            assert (await client.post(base+"/cancel", headers=h_unv, json=reason)).status_code == 403
+            assert (await client.post(base+"/cancel", headers=h_doc, json=dict(reason, expected_version=1))).status_code == 409
+            assert (await client.post(base+"/cancel", headers=h_doc, json=reason)).status_code == 200
+            assert (await client.post(base+"/cancel", headers=h_doc, json=reason)).status_code == 409
+            assert (await client.get(base+"/pdf", headers=h_doc)).status_code == 409
 
             # 5. Appointments: create slot, overlap check, concurrent double-booking prevention, reschedule, cancel
             start = datetime.now(timezone.utc) + timedelta(days=1)

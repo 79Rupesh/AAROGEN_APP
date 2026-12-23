@@ -121,7 +121,13 @@ void main() {
     await fill('Legal name', name);
     await fill('Birth year (if needed)', '1990');
     await tap(find.widgetWithText(FilledButton, 'Recover Health ID'));
-    expect(find.textContaining('Permanent Health ID · '), findsOneWidget);
+    // Real network completion can happen after the last animation frame.
+    // Only wait for the result. Never submit the OTP a second time.
+    final healthId = find.textContaining('Permanent Health ID · ');
+    for (var attempt = 0; attempt < 80 && healthId.evaluate().isEmpty; attempt++) {
+      await tester.pump(const Duration(milliseconds: 250));
+    }
+    expect(healthId, findsOneWidget);
 
     await tap(find.widgetWithText(TextButton, 'Sign in'));
     await tap(find.widgetWithText(TextButton, 'Forgot password?'));

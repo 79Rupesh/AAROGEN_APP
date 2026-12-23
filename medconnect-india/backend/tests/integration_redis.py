@@ -15,6 +15,74 @@ SERVER=shutil.which("redis-server")
 
 
 @pytest.mark.asyncio
+async def test_disconnected_counter_never_authorizes_a_protected_action(monkeypatch):
+    """Simulated wire break only. Never connect to a configured Redis instance."""
+    opened = 0
+
+    async def interrupt(reader, writer):
+        nonlocal opened
+        opened += 1
+        try:
+            await reader.read(512)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async with await asyncio.start_server(interrupt, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(settings, "REDIS_URL", f"redis://127.0.0.1:{port}/0")
+        for _ in range(2):
+            result = await check_rate_limit(uuid4().hex, 3, 20, fail_closed_on_redis_outage=True)
+            assert not result.allowed
+        assert opened == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not SERVER,reason="Requires a real local Redis 7+ binary")
+async def test_real_scoped_counter_expiration_and_invalidation(tmp_path):
+    """Disposable authenticated loopback counters. No production URL or patient data."""
+    from app.core.rate_limit import _resp_encode, _read_resp_value
+    port = free_port()
+    password = secrets.token_hex(32)
+    config = tmp_path / "limits.conf"
+    config.write_text(f"bind 127.0.0.1\nport {port}\nprotected-mode yes\nrequirepass {password}\n"
+                      "maxmemory 32mb\nmaxmemory-policy noeviction\nsave \"\"\nappendonly no\n")
+    url = f"redis://:{password}@127.0.0.1:{port}/0"
+    proc = subprocess.Popen([SERVER, str(config)], cwd=tmp_path,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(50):
+            assert proc.poll() is None
+            try:
+                if await check_redis_health(url):
+                    break
+            except OSError:
+                pass
+            await asyncio.sleep(.1)
+        assert await check_redis_health(url)
+        a, b = ("TEST_ONLY:" + uuid4().hex + ":same" for _ in range(2))
+        assert (await redis_atomic_incr(url, a, 1))[0] == 1
+        assert (await redis_atomic_incr(url, b, 60))[0] == 1
+        await asyncio.sleep(1.2)
+        assert (await redis_atomic_incr(url, a, 60))[0] == 1
+        async with asyncio.timeout(3):
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            try:
+                writer.write(_resp_encode("AUTH", password) + _resp_encode("DEL", a))
+                await writer.drain()
+                await _read_resp_value(reader)
+                assert await _read_resp_value(reader) == 1
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        assert (await redis_atomic_incr(url, a, 60))[0] == 1
+        assert (await redis_atomic_incr(url, b, 60))[0] == 2
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+@pytest.mark.asyncio
 async def test_whole_exchange_deadline():
     finished=asyncio.Event()
     async def stalled(reader,writer):
@@ -82,7 +150,7 @@ async def assert_http_denied(actor):
 
     @app.get("/test/encrypted")
     async def probe(request: Request):
-        await require_doctor_session(request, SimpleNamespace(id=actor, is_doctor=True), db)
+        await require_doctor_session(request, SimpleNamespace(id=actor, is_doctor=True, is_doctor_verified=True), db)
         pytest.fail("Sensitive request was not rejected")
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

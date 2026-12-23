@@ -82,7 +82,7 @@ export function PatientDashboardPage() {
     return s === "ACTIVE" || s === "APPROVED";
   }).length;
   const pendingVerificationCount = reports.filter(
-    (r) => r.verification_status === "PENDING" || r.verification_status === "UNVERIFIED"
+    (r) => !r.verification_status || r.verification_status === "PENDING" || r.verification_status === "UNVERIFIED"
   ).length;
 
   return (

@@ -23,6 +23,16 @@ class ProviderStatusItem(BaseModel):
     mode: str
     configured: bool
     live_enabled: bool
+    connectivity_ok: bool | None = None
+    auth_ok: bool | None = None
+    last_success_at: str | None = None
+    last_failure_at: str | None = None
+    last_error_code: str | None = None
+    queue_backlog: int = 0
+    retry_count: int = 0
+    dead_letter_count: int = 0
+    synthetic_accepted: bool = False
+    live_accepted: bool = False
 
 
 class ProviderStatusResponse(BaseModel):
@@ -63,6 +73,16 @@ async def read_provider_status(
                 mode=entry.mode,
                 configured=entry.configured,
                 live_enabled=entry.live_enabled,
+                connectivity_ok=entry.connectivity_ok,
+                auth_ok=entry.auth_ok,
+                last_success_at=entry.last_success_at,
+                last_failure_at=entry.last_failure_at,
+                last_error_code=entry.last_error_code,
+                queue_backlog=entry.queue_backlog,
+                retry_count=entry.retry_count,
+                dead_letter_count=entry.dead_letter_count,
+                synthetic_accepted=entry.synthetic_accepted,
+                live_accepted=entry.live_accepted,
             )
             for entry in entries
         ],

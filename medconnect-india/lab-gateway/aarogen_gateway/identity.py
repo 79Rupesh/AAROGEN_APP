@@ -51,18 +51,27 @@ def _crypt(raw,route,protect):
             kernel.LocalFree(output.data)
 
 
+def _path(folder:Path, scope:Scope):
+    if folder.is_symlink() or folder.is_junction() or not folder.is_dir():
+        raise ValueError("Unsafe key directory")
+    target=folder/(str(scope.credential)+".dpapi")
+    if target.is_symlink() or (target.exists() and (not target.is_file() or target.stat().st_nlink!=1)):
+        raise ValueError("Unsafe key file")
+    return target
+
+
 def save(folder:Path,scope:Scope,identity:Identity):
     """Create once per credential generation. Never overwrite a prior key."""
     blob=_crypt(identity.key.private_bytes_raw()+identity.queue_key,scope.route+str(scope.credential),True)
     folder.mkdir(mode=0o700,exist_ok=True)
-    with (folder/(str(scope.credential)+".dpapi")).open("xb") as stream:
+    with _path(folder,scope).open("xb") as stream:
         stream.write(blob)
         stream.flush()
         os.fsync(stream.fileno())
 
 
 def load(folder:Path,scope:Scope):
-    with (folder/(str(scope.credential)+".dpapi")).open("rb") as stream:
+    with _path(folder,scope).open("rb") as stream:
         blob=stream.read(4097)
     if not 0<len(blob)<=4096:
         raise ValueError("Invalid identity envelope")
@@ -70,3 +79,14 @@ def load(folder:Path,scope:Scope):
     if len(raw)!=64:
         raise ValueError("Invalid identity")
     return Identity(Ed25519PrivateKey.from_private_bytes(raw[:32]),raw[32:])
+
+
+def rotate(folder:Path, previous:Scope, current:Scope, new_key:Ed25519PrivateKey):
+    """Preserve unacknowledged ciphertext across a server-approved key change."""
+    if previous.route != current.route or previous.credential == current.credential:
+        raise ValueError("Same registered device and new credential required")
+    old=load(folder,previous)
+    if old.key.public_key().public_bytes_raw()==new_key.public_key().public_bytes_raw():
+        raise ValueError("New verification key required")
+    save(folder,current,Identity(new_key,old.queue_key))
+    return load(folder,current)

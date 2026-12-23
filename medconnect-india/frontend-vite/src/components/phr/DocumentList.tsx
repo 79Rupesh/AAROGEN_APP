@@ -3,7 +3,10 @@ import { DataTable, type Column } from "@/components/ui/DataTable";
 import type { MedicalDocumentSummary } from "@/lib/api/types";
 import { VerificationStatusBadge } from "./VerificationStatusBadge";
 
-export function DocumentList({ documents }: { documents: MedicalDocumentSummary[] }) {
+export function DocumentList({ documents, onView }: {
+  documents: MedicalDocumentSummary[];
+  onView: (doc: MedicalDocumentSummary) => void;
+}) {
   const columns: Column<MedicalDocumentSummary>[] = [
     {
       key: "file_name",
@@ -27,11 +30,19 @@ export function DocumentList({ documents }: { documents: MedicalDocumentSummary[
     },
     {
       key: "uploaded",
-      header: "Uploaded",
+      header: "Record date",
       render: (doc) => (
         <span className="text-xs text-aarogen-muted">
-          {new Date(doc.uploaded_at).toLocaleDateString()}
+          {doc.uploaded_at ? new Date(doc.uploaded_at).toLocaleDateString() : "Date unavailable"}
         </span>
+      ),
+    },
+    {
+      key: "view",
+      header: "Action",
+      render: (doc) => (
+        <button type="button" aria-label={`View ${doc.file_name}`}
+          className="text-aarogen-blue underline" onClick={() => onView(doc)}>View</button>
       ),
     },
   ];

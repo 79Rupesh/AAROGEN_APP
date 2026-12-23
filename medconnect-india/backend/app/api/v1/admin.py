@@ -4,18 +4,19 @@ from __future__ import annotations
 
 import csv
 import io
-from typing import Literal
+from typing import Literal, NoReturn
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
+from datetime import datetime, timezone
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.admin_access import record_admin_audit, require_admin_capability
 from app.api.deps import get_current_user
 from app.core.config import settings
-from app.core.database import check_db_health, get_db
+from app.core.database import check_db_health, get_db, set_tenant_context
 from app.models.user import User
 from app.services.provider_registry import get_provider_status_summary
 
@@ -35,11 +36,14 @@ class LabVerificationDecision(BaseModel):
 class DoctorVerificationCreate(BaseModel):
     doctor_user_id: UUID
     nmc_registration_ref: str = Field(min_length=3, max_length=96)
+    qualification_ref: str | None = Field(default=None,min_length=3,max_length=160)
+    evidence_ref: str | None = Field(default=None,min_length=3,max_length=160)
 
 
 class DoctorVerificationDecision(BaseModel):
     action: Literal["INFO_REQUESTED", "VERIFIED", "REJECTED", "SUSPENDED"]
     decision_note: str = Field(min_length=5, max_length=240)
+    review_due: AwareDatetime | None = None
 
 
 class UserStatusChange(BaseModel):
@@ -60,7 +64,8 @@ class SupportTicketResolve(BaseModel):
 
 
 class PrivacyRequestCreate(BaseModel):
-    request_type: Literal["ACCESS", "CORRECTION", "EXPORT", "RESTRICTION", "RETENTION_REVIEW"]
+    request_type: Literal["ACCESS", "CORRECTION", "EXPORT", "RESTRICTION", "RETENTION_REVIEW",
+                          "DUPLICATE_IDENTITY", "DELETION", "GRIEVANCE"]
     reason: str = Field(min_length=5, max_length=240)
 
 
@@ -134,7 +139,13 @@ async def platform_overview(
                         (SELECT count(*) FROM admin_doctor_verifications WHERE status IN ('PENDING', 'INFO_REQUESTED')) AS pending_doctor_verifications,
                         (SELECT count(*) FROM users WHERE is_active) AS active_accounts,
                         (SELECT count(*) FROM admin_support_tickets WHERE status IN ('OPEN', 'IN_PROGRESS')) AS open_support_tickets,
-                        (SELECT count(*) FROM admin_privacy_requests WHERE status = 'PENDING') AS pending_privacy_requests
+                        (SELECT count(*) FROM admin_privacy_requests WHERE status IN ('PENDING','APPROVED')) AS pending_privacy_requests,
+                        (SELECT count(*) FROM admin_branch_verifications WHERE status IN ('PENDING','INFO_REQUESTED')) AS pending_branch_verifications,
+                        (SELECT count(*) FROM admin_doctor_verifications WHERE status='VERIFIED'
+                         AND (qualification_ref IS NULL OR evidence_ref IS NULL OR review_due IS NULL
+                              OR review_due<=now())) AS qualification_review_required,
+                        open_cases AS unresolved_clinical_exceptions, open_corrections AS pending_report_corrections
+                    FROM booking_sandbox.review_totals()
                     """
                 )
             )
@@ -144,6 +155,7 @@ async def platform_overview(
     )
     return {
         "counts": dict(counts),
+        "professional_approval": "BLOCKED",
         "environment": settings.ENVIRONMENT,
         "infrastructure": {
             "database_connected": await check_db_health(),
@@ -191,6 +203,7 @@ async def submit_lab_application(
     if not lab_exists:
         raise HTTPException(404, "Laboratory not found")
     if not user.is_platform_admin:
+        await set_tenant_context(db, data.laboratory_id)
         is_owner = await db.scalar(
             text(
                 """
@@ -241,6 +254,11 @@ async def decide_lab_application(
         raise HTTPException(404, "Application not found")
     if row["submitted_by"] == user.id:
         raise HTTPException(403, "Independent reviewer required")
+    await db.execute(text("SELECT id FROM laboratories WHERE id=:l FOR UPDATE"),{"l":row["laboratory_id"]})
+    if data.action!="SUSPENDED" and application_id!=await db.scalar(text(
+        "SELECT id FROM admin_lab_verifications WHERE laboratory_id=:l ORDER BY created_at DESC,id DESC LIMIT 1"
+    ),{"l":row["laboratory_id"]}):
+        raise HTTPException(409,"Current laboratory application required")
     allowed_next = {
         "PENDING": {"INFO_REQUESTED", "APPROVED", "REJECTED", "SUSPENDED"},
         "INFO_REQUESTED": {"INFO_REQUESTED", "APPROVED", "REJECTED", "SUSPENDED"},
@@ -291,7 +309,8 @@ async def list_doctor_applications(
                 text(
                     """
                     SELECT d.id, d.doctor_user_id, u.full_name, u.is_doctor_verified,
-                           d.nmc_registration_ref, d.status, d.reviewed_by, d.decision_note,
+                           d.nmc_registration_ref, d.qualification_ref, d.evidence_ref, d.review_due,
+                           d.status, d.reviewed_by, d.decision_note,
                            d.created_at, d.updated_at
                     FROM admin_doctor_verifications d
                     JOIN users u ON u.id = d.doctor_user_id
@@ -315,18 +334,34 @@ async def submit_doctor_application(
 ):
     if data.doctor_user_id != user.id and not user.is_platform_admin:
         raise HTTPException(403, "Doctor verification application must belong to the authenticated doctor")
-    is_doc = await db.scalar(text("SELECT is_doctor FROM users WHERE id = :uid"), {"uid": data.doctor_user_id})
+    is_doc = await db.scalar(text("SELECT is_doctor FROM users WHERE id = :uid AND is_active FOR UPDATE"), {"uid": data.doctor_user_id})
+    if any(v is not None and len(v.strip())<3 for v in (data.nmc_registration_ref,data.qualification_ref,data.evidence_ref)):
+        raise HTTPException(422,"Verification references cannot be blank")
     if not is_doc:
         raise HTTPException(404, "Doctor account not found")
+    pending_dup = await db.scalar(
+        text(
+            """
+            SELECT id FROM admin_doctor_verifications
+            WHERE doctor_user_id = :duid AND status IN ('PENDING', 'INFO_REQUESTED')
+            LIMIT 1
+            """
+        ),
+        {"duid": data.doctor_user_id},
+    )
+    if pending_dup:
+        raise HTTPException(409, "An active doctor verification application is already pending")
     app_id = uuid4()
     await db.execute(
         text(
             """
-            INSERT INTO admin_doctor_verifications (id, doctor_user_id, submitted_by, nmc_registration_ref, status)
-            VALUES (:id, :duid, :sub, :nmc, 'PENDING')
+            INSERT INTO admin_doctor_verifications (id, doctor_user_id, submitted_by, nmc_registration_ref, status,
+                                                    qualification_ref,evidence_ref)
+            VALUES (:id, :duid, :sub, :nmc, 'PENDING',:qualification,:evidence)
             """
         ),
-        {"id": app_id, "duid": data.doctor_user_id, "sub": user.id, "nmc": data.nmc_registration_ref.strip()},
+        {"id": app_id, "duid": data.doctor_user_id, "sub": user.id, "nmc": data.nmc_registration_ref.strip(),
+         "qualification":data.qualification_ref,"evidence":data.evidence_ref},
     )
     await db.commit()
     return {"id": app_id, "status": "PENDING"}
@@ -343,7 +378,7 @@ async def decide_doctor_application(
     row = (
         (
             await db.execute(
-                text("SELECT id, doctor_user_id, submitted_by FROM admin_doctor_verifications WHERE id = :aid FOR UPDATE"),
+                text("SELECT id, doctor_user_id, submitted_by, status FROM admin_doctor_verifications WHERE id = :aid FOR UPDATE"),
                 {"aid": application_id},
             )
         )
@@ -352,18 +387,47 @@ async def decide_doctor_application(
     )
     if not row:
         raise HTTPException(404, "Doctor application not found")
-    if row["submitted_by"] == user.id:
+    if user.id in (row["submitted_by"], row["doctor_user_id"]):
         raise HTTPException(403, "Independent reviewer required")
+    await db.execute(text("SELECT id FROM users WHERE id=:id FOR UPDATE"),{"id":row["doctor_user_id"]})
+    if data.review_due and (data.action!="VERIFIED" or data.review_due<=datetime.now(timezone.utc)):
+        raise HTTPException(422,"Future review date required for scheduled verification")
+
+    latest_id = await db.scalar(
+        text(
+            """
+            SELECT id FROM admin_doctor_verifications
+            WHERE doctor_user_id = :duid
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """
+        ),
+        {"duid": row["doctor_user_id"]},
+    )
+    if latest_id != application_id:
+        raise HTTPException(409, "Stale doctor verification application; decide the latest submission")
+
+    allowed_doc_next = {
+        "PENDING": {"INFO_REQUESTED", "VERIFIED", "REJECTED", "SUSPENDED"},
+        "INFO_REQUESTED": {"VERIFIED", "REJECTED", "SUSPENDED"},
+        "VERIFIED": {"SUSPENDED"},
+        "SUSPENDED": {"VERIFIED", "REJECTED"},
+        "REJECTED": set(),
+    }
+    if data.action not in allowed_doc_next.get(row["status"], set()):
+        raise HTTPException(409, f"Invalid doctor verification transition from {row['status']} to {data.action}")
 
     await db.execute(
         text(
             """
             UPDATE admin_doctor_verifications
-            SET status = :st, reviewed_by = :uid, decision_note = :note, updated_at = now()
+            SET status = :st, reviewed_by = :uid, decision_note = :note, updated_at = now(),
+                review_due = CASE WHEN CAST(:st AS varchar)='VERIFIED' THEN CAST(:due AS timestamptz) ELSE review_due END
             WHERE id = :aid
             """
         ),
-        {"st": data.action, "uid": user.id, "note": data.decision_note.strip(), "aid": application_id},
+        {"st": data.action, "uid": user.id, "note": data.decision_note.strip(), "aid": application_id,
+         "due":data.review_due},
     )
     if data.action in {"VERIFIED", "SUSPENDED", "REJECTED"}:
         await db.execute(
@@ -414,6 +478,29 @@ async def search_users(
     return {"users": rows}
 
 
+async def _deny_protected_user_action(
+    db: AsyncSession,
+    request: Request,
+    actor_id: UUID,
+    target_id: UUID,
+    action: Literal["ADMIN_USER_STATUS_DENIED", "ADMIN_SESSION_REVOCATION_DENIED"],
+    detail: str,
+) -> NoReturn:
+    # Called before any mutation. Persist only the server's reason for denial.
+    await record_admin_audit(
+        db,
+        actor_id=actor_id,
+        action=action,
+        target_type="USER",
+        target_id=str(target_id),
+        reason=detail,
+        outcome="DENIED",
+        request_id=request.headers.get("x-request-id"),
+    )
+    await db.commit()
+    raise HTTPException(403, detail)
+
+
 @router.post("/users/{target_user_id}/status")
 async def update_user_status(
     target_user_id: UUID,
@@ -423,7 +510,10 @@ async def update_user_status(
     db: AsyncSession = Depends(get_db),
 ):
     if target_user_id == user.id:
-        raise HTTPException(403, "Administrator cannot modify own active status")
+        await _deny_protected_user_action(
+            db, request, user.id, target_user_id, "ADMIN_USER_STATUS_DENIED",
+            "Administrator cannot modify own active status",
+        )
     target = (
         (await db.execute(text("SELECT id, is_platform_admin FROM users WHERE id = :uid"), {"uid": target_user_id}))
         .mappings()
@@ -442,7 +532,10 @@ async def update_user_status(
             {"uid": user.id},
         )
         if not has_sec:
-            raise HTTPException(403, "SECURITY_OPERATIONS capability required to modify a platform administrator")
+            await _deny_protected_user_action(
+                db, request, user.id, target_user_id, "ADMIN_USER_STATUS_DENIED",
+                "SECURITY_OPERATIONS capability required to modify a platform administrator",
+            )
     await db.execute(
         text("UPDATE users SET is_active = :active, updated_at = now() WHERE id = :uid"),
         {"active": data.is_active, "uid": target_user_id},
@@ -491,7 +584,10 @@ async def revoke_user_sessions_admin(
             {"uid": user.id},
         )
         if not has_sec:
-            raise HTTPException(403, "SECURITY_OPERATIONS capability required to revoke a platform administrator session")
+            await _deny_protected_user_action(
+                db, request, user.id, target_user_id, "ADMIN_SESSION_REVOCATION_DENIED",
+                "SECURITY_OPERATIONS capability required to revoke a platform administrator session",
+            )
     res = await db.execute(
         text("UPDATE user_sessions SET is_revoked = true WHERE user_id = :uid AND NOT is_revoked RETURNING id"),
         {"uid": target_user_id},
@@ -543,17 +639,44 @@ async def submit_branch_application(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await set_tenant_context(db, data.laboratory_id)
     is_owner = await db.scalar(
         text(
             """
             SELECT 1 FROM laboratory_memberships
-            WHERE laboratory_id = :lab AND user_id = :uid AND role IN ('OWNER', 'LAB_ADMIN') AND is_active = true
+            WHERE laboratory_id = :lab AND user_id = :uid AND role = 'LAB_ADMIN' AND is_active = true
             """
         ),
         {"lab": data.laboratory_id, "uid": user.id},
     )
     if not is_owner:
         raise HTTPException(403, "Active laboratory owner or admin required to submit branch verification")
+    has_branch_table = await db.scalar(text("SELECT to_regclass('branch_sandbox.laboratory_branches') IS NOT NULL"))
+    if has_branch_table:
+        await set_tenant_context(db, data.laboratory_id)
+        branch_exists = await db.scalar(
+            text(
+                """
+                SELECT 1 FROM branch_sandbox.laboratory_branches
+                WHERE id = :br AND laboratory_id = :lab
+                """
+            ),
+            {"br": data.branch_id, "lab": data.laboratory_id},
+        )
+        if not branch_exists:
+            raise HTTPException(404, "Branch not found for the specified laboratory")
+    pending_br = await db.scalar(
+        text(
+            """
+            SELECT id FROM admin_branch_verifications
+            WHERE laboratory_id = :lab AND branch_id = :br AND status IN ('PENDING', 'INFO_REQUESTED')
+            LIMIT 1
+            """
+        ),
+        {"lab": data.laboratory_id, "br": data.branch_id},
+    )
+    if pending_br:
+        raise HTTPException(409, "An active branch verification application is already pending")
     app_id = uuid4()
     await db.execute(
         text(
@@ -597,6 +720,10 @@ async def decide_branch_application(
         raise HTTPException(404, "Branch application not found")
     if app_row["submitted_by"] == user.id:
         raise HTTPException(403, "Segregation of duties: submitter cannot decide own branch verification")
+    if data.action!="SUSPENDED" and application_id!=await db.scalar(text(
+        """SELECT id FROM admin_branch_verifications WHERE laboratory_id=:l AND branch_id=:b
+           ORDER BY created_at DESC,id DESC LIMIT 1"""),{"l":app_row["laboratory_id"],"b":app_row["branch_id"]}):
+        raise HTTPException(409,"Current branch application required")
     allowed_transitions = {
         "PENDING": {"INFO_REQUESTED", "APPROVED", "REJECTED", "SUSPENDED"},
         "INFO_REQUESTED": {"APPROVED", "REJECTED", "SUSPENDED"},
@@ -617,19 +744,45 @@ async def decide_branch_application(
         ),
         {"status": data.action, "uid": user.id, "note": data.decision_note.strip(), "id": application_id},
     )
-    if data.action == "APPROVED":
+    if data.action in {"APPROVED", "REJECTED", "SUSPENDED"}:
         has_branch_table = await db.scalar(text("SELECT to_regclass('branch_sandbox.laboratory_branches') IS NOT NULL"))
         if has_branch_table:
-            await db.execute(
-                text(
-                    """
-                    UPDATE branch_sandbox.laboratory_branches
-                    SET site_verified = true
-                    WHERE id = :br AND laboratory_id = :lab
-                    """
-                ),
-                {"br": app_row["branch_id"], "lab": app_row["laboratory_id"]},
-            )
+            await set_tenant_context(db, app_row["laboratory_id"])
+            if data.action == "APPROVED":
+                res_upd = await db.execute(
+                    text(
+                        """
+                        UPDATE branch_sandbox.laboratory_branches
+                        SET site_verified = true
+                        WHERE id = :br AND laboratory_id = :lab
+                        """
+                    ),
+                    {"br": app_row["branch_id"], "lab": app_row["laboratory_id"]},
+                )
+            elif data.action == "SUSPENDED":
+                res_upd = await db.execute(
+                    text(
+                        """
+                        UPDATE branch_sandbox.laboratory_branches
+                        SET site_verified = false, status = 'SUSPENDED'
+                        WHERE id = :br AND laboratory_id = :lab
+                        """
+                    ),
+                    {"br": app_row["branch_id"], "lab": app_row["laboratory_id"]},
+                )
+            else:
+                res_upd = await db.execute(
+                    text(
+                        """
+                        UPDATE branch_sandbox.laboratory_branches
+                        SET site_verified = false, status = 'INACTIVE'
+                        WHERE id = :br AND laboratory_id = :lab
+                        """
+                    ),
+                    {"br": app_row["branch_id"], "lab": app_row["laboratory_id"]},
+                )
+            if res_upd.rowcount != 1:
+                raise HTTPException(404, "Target branch record not found for laboratory")
     await record_admin_audit(
         db,
         actor_id=user.id,
@@ -979,6 +1132,8 @@ async def submit_privacy_request(
     db: AsyncSession = Depends(get_db),
 ):
     pid = uuid4()
+    if len(data.reason.strip())<5:
+        raise HTTPException(422,"Provide a reason without clinical content")
     await db.execute(
         text(
             """
@@ -988,6 +1143,8 @@ async def submit_privacy_request(
         ),
         {"id": pid, "uid": user.id, "rtype": data.request_type, "reason": data.reason.strip()},
     )
+    await record_admin_audit(db,actor_id=user.id,action="PRIVACY_REQUEST_CREATED",
+        target_type="PRIVACY_REQUEST",target_id=str(pid),reason=data.request_type)
     await db.commit()
     return {"id": pid, "status": "PENDING"}
 
@@ -1000,14 +1157,16 @@ async def decide_privacy_request(
     user: User = Depends(require_admin_capability("PRIVACY_GOVERNANCE")),
     db: AsyncSession = Depends(get_db),
 ):
-    subject_id = await db.scalar(
-        text("SELECT subject_user_id FROM admin_privacy_requests WHERE id = :rid FOR UPDATE"),
-        {"rid": request_id},
-    )
-    if not subject_id:
+    current = (await db.execute(text("""SELECT subject_user_id,status FROM admin_privacy_requests
+        WHERE id=:rid FOR UPDATE"""),{"rid":request_id})).first()
+    if not current:
         raise HTTPException(404, "Privacy request not found")
-    if subject_id == user.id:
+    if current.subject_user_id == user.id:
         raise HTTPException(403, "Cannot review own privacy request")
+    if len(data.decision_note.strip())<5:
+        raise HTTPException(422,"Document the independent review")
+    if data.status not in {"PENDING":{"APPROVED","REJECTED"},"APPROVED":{"COMPLETED","REJECTED"}}.get(current.status,set()):
+        raise HTTPException(409,"Stale or terminal privacy decision")
     await db.execute(
         text(
             """
@@ -1024,7 +1183,7 @@ async def decide_privacy_request(
         action=f"PRIVACY_REQUEST_{data.status}",
         target_type="PRIVACY_REQUEST",
         target_id=str(request_id),
-        reason=data.decision_note.strip(),
+        reason="Independent privacy review recorded",
         request_id=request.headers.get("x-request-id"),
     )
     await db.commit()
@@ -1089,6 +1248,34 @@ async def admin_system_health(
     db: AsyncSession = Depends(get_db),
 ):
     rev = await db.scalar(text("SELECT version_num FROM alembic_version LIMIT 1"))
+    queue_backlog = 0
+    queue_retries = 0
+    dead_letter = 0
+    has_outbox = await db.scalar(text("SELECT to_regclass('mobile_notice.outbox') IS NOT NULL"))
+    if has_outbox:
+        try:
+            async with db.begin_nested():
+                qrow = (
+                    await db.execute(
+                        text(
+                            """
+                            SELECT
+                                count(*) FILTER (WHERE state IN ('QUEUED', 'PROCESSING')) AS backlog,
+                                coalesce(sum(runs), 0) AS retries,
+                                count(*) FILTER (WHERE state = 'DEAD_LETTER') AS dead_letters
+                            FROM mobile_notice.outbox
+                            """
+                        )
+                    )
+                ).mappings().first()
+                if qrow:
+                    queue_backlog = int(qrow["backlog"] or 0)
+                    queue_retries = int(qrow["retries"] or 0)
+                    dead_letter = int(qrow["dead_letters"] or 0)
+        except Exception:
+            from app.core.logging import logger
+
+            logger.debug("Outbox queue metrics unavailable for admin health view")
     return {
         "fastapi": "healthy",
         "database_connected": await check_db_health(),
@@ -1099,8 +1286,22 @@ async def admin_system_health(
                 "mode": p.mode,
                 "configured": p.configured,
                 "live_enabled": p.live_enabled,
+                "connectivity_ok": p.connectivity_ok,
+                "auth_ok": p.auth_ok,
+                "last_success_at": p.last_success_at,
+                "last_failure_at": p.last_failure_at,
+                "last_error_code": p.last_error_code,
+                "queue_backlog": p.queue_backlog,
+                "retry_count": p.retry_count,
+                "dead_letter_count": p.dead_letter_count,
+                "synthetic_accepted": p.synthetic_accepted,
+                "live_accepted": p.live_accepted,
             }
-            for p in get_provider_status_summary()
+            for p in get_provider_status_summary(
+                queue_backlog=queue_backlog,
+                queue_retries=queue_retries,
+                dead_letter_count=dead_letter,
+            )
         ],
         "blocked_infrastructure": {
             "wsl": "BLOCKED",

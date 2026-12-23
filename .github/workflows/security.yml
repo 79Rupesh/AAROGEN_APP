@@ -6,6 +6,27 @@ on:
     branches: [main]
 
 jobs:
+  local-release-boundary:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reject deployment and verify synthetic checks
+        working-directory: medconnect-india
+        run: |
+          ENVIRONMENT=testing python backend/app/core/release_gate.py sandbox
+          for target in staging production
+          do
+            rc=0
+            ENVIRONMENT="$target" python backend/app/core/release_gate.py "$target" || rc=$?
+            test "$rc" = 2
+          done
+          python scripts/test_export_clean_source.py
+          python scripts/test_release001_manifest.py
+
   python-and-export-security:
     runs-on: ubuntu-latest
     steps:
@@ -29,11 +50,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Audit Vite and Next.js dependencies
+      - name: Audit application and build dependencies
         run: |
-          npm --prefix medconnect-india/frontend-vite audit --omit=dev
-          npm --prefix medconnect-india/frontend audit --omit=dev
-          npm --prefix medconnect-india/backend-nest audit --omit=dev
+          for project in frontend-vite frontend backend-nest apps/desktop
+          do
+            npm --prefix "medconnect-india/$project" audit --include=dev --package-lock-only --ignore-scripts
+          done
 
   secret-scan:
     runs-on: ubuntu-latest

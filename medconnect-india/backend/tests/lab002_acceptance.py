@@ -33,9 +33,28 @@ PREFIX = "/api/v1/lab-booking"
 PASS = "LocalFixture!72"
 
 
+# The Android account fixture resets its own synthetic password before logout.
+if os.environ.get("NATIVE_ANDROID_SIGNUP") == "1":
+    PASS = "Synthetic-only.Device.Reset.002"
+
+
 @pytest_asyncio.fixture
-async def world():
-    async with seeded_world() as w:
+async def world(request):
+    shared = None
+    if os.environ.get("NATIVE_ANDROID_SIGNUP") == "1":
+        assert os.environ["NATIVE_ACCEPTANCE_001"] == "1"
+        assert request.node.name == "test_chromium_booking_to_signed_report"
+        with psycopg.connect(os.environ["LAB002_FIXTURE_URL"]) as db:
+            matches = db.execute("""SELECT u.global_patient_id, u.id, p.permanent_patient_id
+                FROM users u JOIN global_patients p ON p.id=u.global_patient_id
+                WHERE u.email=%s AND u.is_phone_verified AND u.is_active""",
+                ("android002-device@example.com",)).fetchall()
+        assert len(matches) == 1 and matches[0][2]
+        shared = matches[0][:2]
+    async with seeded_world(shared) as w:
+        if shared:
+            assert w.patients[0].permanent_patient_id == matches[0][2]
+            print("TEST ONLY Android OTP patient and permanent Health ID reused")
         yield w
 
 
@@ -78,6 +97,18 @@ async def seeded_world(shared=None, *, desktop_clock=None):
                 ]
             )
         ]
+        native_finance = os.environ.get("NATIVE_ACCEPTANCE_001") == "1"
+        if native_finance:
+            # TEST ONLY separate lab-wide authority. Only the desktop finance fixture grants owner tenure.
+            approver = User(full_name="TEST ONLY finance", email=f"approval-{tag}@example.in", password_hash=pw)
+            users.append(approver)
+            db.add(approver)
+            await db.flush()
+            await set_tenant_context(db, lab.id)
+            db.add(LaboratoryMembership(laboratory_id=lab.id, user_id=approver.id, role="LAB_ADMIN"))
+            if os.environ.get("AAROGEN_DESKTOP001_ONLY") == "1":
+                db.add(SandboxOwnerTenure(laboratory_id=lab.id, user_id=approver.id,
+                                          evidence_ref="TEST ONLY independent owner"))
         if shared:
             users[0]=await db.get(User,shared[1])
         db.add_all(users)
@@ -166,7 +197,7 @@ async def seeded_world(shared=None, *, desktop_clock=None):
     ) as api:
         factors = {}
         assert (await api.get(url + "/queue", headers=headers[3])).status_code == 403
-        for i in (2, 3, 4, 5, 7):
+        for i in ((2, 3, 4, 5, 7, 8) if native_finance else (2, 3, 4, 5, 7)):
             factors[i] = await activate_test_factor(
                 api, headers[i], PASS, test_clock=desktop_clock if i == 4 else None
             )
@@ -606,6 +637,9 @@ async def test_android005_staff_boundaries(world):
 @pytest.mark.asyncio
 async def test_chromium_booking_to_signed_report(world, tmp_path):
     from lab002_browser import run_browser
+    if os.environ.get("CA001_LIVE") == "1":
+        from clinical_acceptance001 import verify_authorities
+        await verify_authorities(world, PASS)
 
     desktop = os.environ.get("AAROGEN_DESKTOP002_LIVE") == "1"
     if desktop or os.environ.get("AAROGEN_ANDROID005_EMULATOR"):
@@ -681,6 +715,12 @@ async def named_bench_processing(w,keys):
             now()+interval '1 hour' FROM branch_sandbox.branch_record_origins WHERE record_id=%s""",
             (w.users[5].id, order),
         )
+    return await process_assigned_sample(w, keys, order, barcode)
+
+
+async def process_assigned_sample(w, keys, order, barcode):
+    """Use the same QC, review, signature and revocation assertions for both collection modes."""
+    bench = w.url + "/bench"
     task = (await w.api.get(bench, headers=w.h[5])).json()[0]
     serial = "TEST-ONLY-ANALYZER"
     site = w.sites[0].id
@@ -828,7 +868,49 @@ async def test_field_custody(world):
     receive=w.url+"/bench/"+barcode+"/receive"
     assert (await w.api.post(receive,headers=w.h[5])).status_code==409
     assert (await w.api.post(visit+"/handoff",headers=w.h[4])).status_code==200
-    assert (await w.api.post(receive,headers=w.h[5])).status_code==200
+    # Continue through receipt and release on this very same home collection.
+    from app.core import crypto
+    with psycopg.connect(w.admin) as fixture:
+        order = fixture.execute(
+            "SELECT order_id FROM booking_sandbox.home_visit WHERE booking=%s", (booking,)
+        ).fetchone()[0]
+    assert order is not None
+    report = await process_assigned_sample(w, crypto.generate_x25519_keypair(), str(order), barcode)
+    reports = await w.api.get("/api/v1/patients/me/reports", headers=w.h[0])
+    assert reports.status_code == 200
+    assert [r["report_id"] for r in reports.json()] == [report]
+    encrypted = f"/api/v1/patients/reports/{report}/encrypted"
+    assert (await w.api.get(encrypted, headers=w.h[0])).status_code == 200
+    assert (await w.api.get(encrypted, headers=w.h[1])).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_qa_final_booking_cancellation_boundary(world):
+    """TEST ONLY. Cancellation is restricted to the pre-check-in contract."""
+    w = world
+    async def reserve(slot):
+        payload = {**w.payload, "starts": w.slots[slot]["starts"], "request_id": str(uuid4())}
+        booked = await w.api.post(w.url + "/bookings", json=payload, headers=w.h[0])
+        assert booked.status_code in (200, 201)
+        return w.url + "/bookings/" + booked.json()["id"]
+
+    url = await reserve(0)
+    check = {"health_id": w.patients[0].permanent_patient_id}
+    why = {"reason": "TEST ONLY patient cancellation"}
+    for _ in range(2):
+        cancelled = await w.api.post(url + "/cancel", headers=w.h[0], json=why)
+        assert cancelled.status_code == 200 and cancelled.json()["status"] == "CANCELLED"
+    assert (await w.api.post(url + "/check-in", headers=w.h[3], json=check)).status_code == 409
+    assert (await w.api.post(url + "/invoice", headers=w.h[3])).status_code == 409
+    assert (await w.api.get(w.url + "/bench", headers=w.h[5])).json() == []
+    other = await reserve(1)
+    assert (await w.api.post(other + "/check-in", headers=w.h[3], json=check)).status_code == 200
+    assert (await w.api.post(other + "/cancel", headers=w.h[0], json=why)).status_code == 409
+    with psycopg.connect(w.admin) as fixture:
+        assert fixture.execute(
+            "SELECT status,order_id FROM booking_sandbox.bookings WHERE id=%s",
+            (url.rsplit("/", 1)[1],)
+        ).fetchone() == ("CANCELLED", None)
 
 
 @pytest.mark.asyncio

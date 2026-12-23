@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { ShieldAlert } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -50,49 +50,58 @@ interface DecisionRow {
 }
 
 export function QualityPolicies({ lab }: { lab: string }) {
+  return <QualityWorkspace key={lab} lab={lab} />;
+}
+
+function QualityWorkspace({ lab }: { lab: string }) {
   const [scope, setScope] = useState("");
   const [rows, setRows] = useState<PolicyRow[]>([]);
-  const [bindings, setBindings] = useState<BindingRow[]>([]);
-  const [decisions, setDecisions] = useState<DecisionRow[]>([]);
+  const [bindings, setBindings] = useState<BindingRow[] | null>(null);
+  const [decisions, setDecisions] = useState<DecisionRow[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   const qBase = `/lab-booking/labs/${lab}/quality`;
   const base = `${qBase}/policies`;
 
-  const refresh = useCallback(async () => {
+  function refresh() {
+    setRows([]);
+    setLoading(true);
     setError("");
-    const query = scope ? `?site=${encodeURIComponent(scope)}` : "";
-    try {
-      const [polRes, bindRes, decRes] = await Promise.allSettled([
-        apiFetch<PolicyRow[]>(base + query),
-        apiFetch<BindingRow[]>(`${qBase}/analyzer-bindings${query}`),
-        apiFetch<DecisionRow[]>(`${qBase}/decisions${query}`),
-      ]);
-      if (polRes.status === "fulfilled") {
-        setRows(polRes.value ?? []);
-      } else {
-        setRows([]);
-        setError(message(polRes.reason));
-      }
-      setBindings(bindRes.status === "fulfilled" ? (bindRes.value ?? []) : []);
-      setDecisions(decRes.status === "fulfilled" ? (decRes.value ?? []) : []);
-    } catch (e) {
-      setRows([]);
-      setError(message(e));
-    }
-  }, [base, qBase, scope]);
+    setRevision(value => value + 1);
+  }
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    const controller = new AbortController();
+    const options = { signal:controller.signal, cache:"no-store" as const };
+    const query = scope ? `?site=${encodeURIComponent(scope)}` : "";
+    void Promise.allSettled([
+        apiFetch<PolicyRow[]>(base + query, options),
+        apiFetch<BindingRow[]>(`${qBase}/analyzer-bindings${query}`, options),
+        apiFetch<DecisionRow[]>(`${qBase}/decisions${query}`, options),
+    ]).then(([polRes,bindRes,decRes]) => {
+      if (controller.signal.aborted) return;
+      if (polRes.status === "fulfilled" && Array.isArray(polRes.value)) {
+        setRows(polRes.value);
+      } else {
+        setRows([]);
+        setError(polRes.status === "rejected" ? message(polRes.reason) : "Policies unavailable.");
+      }
+      setBindings(bindRes.status === "fulfilled" && Array.isArray(bindRes.value) ? bindRes.value : null);
+      setDecisions(decRes.status === "fulfilled" && Array.isArray(decRes.value) ? decRes.value : null);
+      setLoading(false);
+    });
+    return () => controller.abort();
+  }, [base, qBase, scope, revision]);
 
   async function save(path: string, body: unknown) {
     setBusy(true);
     setError("");
     try {
       await send(path, body);
-      await refresh();
+      refresh();
     } catch (e) {
       setError(message(e));
     } finally {
@@ -118,7 +127,8 @@ export function QualityPolicies({ lab }: { lab: string }) {
           <input
             className="mt-1 block w-full rounded border border-aarogen-border p-2 text-xs"
             value={scope}
-            onChange={(e) => setScope(e.target.value)}
+            disabled={busy}
+            onChange={(e) => { setScope(e.target.value); refresh(); }}
             placeholder="Optional branch UUID"
           />
         </label>
@@ -292,7 +302,9 @@ export function QualityPolicies({ lab }: { lab: string }) {
               </Button>
             </form>
           )}
-          {bindings.length === 0 ? (
+          {loading ? <p role="status">Loading bindings…</p> : !bindings ? (
+            <p role="status">Analyzer bindings unavailable. Check branch scope and permissions.</p>
+          ) : bindings.length === 0 ? (
             <p className="text-xs text-aarogen-muted">No branch analyzer bindings visible for current scope.</p>
           ) : (
             <ul className="divide-y divide-aarogen-border text-xs">
@@ -307,7 +319,9 @@ export function QualityPolicies({ lab }: { lab: string }) {
         </Card>
 
         <Card title="QC evaluation & release decisions" subtitle="Linked policy version and evaluation outcome">
-          {decisions.length === 0 ? (
+          {loading ? <p role="status">Loading QC decisions…</p> : !decisions ? (
+            <p role="status">QC decisions unavailable. Check branch scope and approval authority.</p>
+          ) : decisions.length === 0 ? (
             <p className="text-xs text-aarogen-muted">No QC evaluation decisions recorded for current scope.</p>
           ) : (
             <ul className="divide-y divide-aarogen-border text-xs">

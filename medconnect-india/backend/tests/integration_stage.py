@@ -105,9 +105,30 @@ def launch(stack:ExitStack, folder, name, cmd, env, cwd, url=None):
     return p
 
 
-def start(stack,folder,port,web_port,*,next_port=None):
+def wait_for_test_edge():
+    """The Android driver and desktop client share one pinned loopback origin."""
+    deadline = time.monotonic() + 600
+    while True:
+        with socket.socket() as probe:
+            if sys.platform == "win32":
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            else:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind(("127.0.0.1", 18443))
+                return
+            except OSError as exc:
+                if (exc.errno not in {48, 98, 10048} and getattr(exc, "winerror", None) not in {10048, 10013}):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("TEST ONLY HTTPS origin is busy") from exc
+        time.sleep(2)
+
+
+def start(stack,folder,port,web_port,*,next_port=None,qa_vault=False):
     """Launch only after a freshly migrated test cluster and an explicit test binary."""
     assert os.environ["ENVIRONMENT"]=="testing"
+    wait_for_test_edge()
     folder.mkdir(exist_ok=False)
     (folder/"logs").mkdir()
     (folder/"temp").mkdir()
@@ -124,8 +145,18 @@ def start(stack,folder,port,web_port,*,next_port=None):
         NEST_DATABASE_URL=os.environ["INTEGRATION_READER"],NEST_PORT=str(nest_port),
         NEST_HOST="127.0.0.1",ENVIRONMENT="testing",AAROGEN_INTEGRATION="TEST_ONLY"),
         ROOT/"backend-nest",f"http://127.0.0.1:{nest_port}/api/v1/health")
-    code=("import asyncio,sys,uvicorn; from app.integration import create_app; "
-          f"s=uvicorn.Server(uvicorn.Config(create_app(),host='127.0.0.1',port={port},access_log=False,proxy_headers=False)); "
+    setup = "app=create_app(); "
+    if qa_vault:
+        from urllib.parse import urlsplit
+        db = urlsplit(env["DATABASE_URL"])
+        if (os.environ.get("QA_FINAL_WEB") != "1" or db.hostname != "127.0.0.1"
+                or db.path != "/aarogen_auth004_test" or db.username != "medconnect_app_user"):
+            raise RuntimeError("Disposable QA web database required")
+        # TEST ONLY. The existing vault fixture keeps keys and storage in this process.
+        setup = ("sys.path.insert(0,'tests'); from vault_fixtures import services; "
+                 "app=create_app(test_vault=services().vault); ")
+    code=("import asyncio,sys,uvicorn; from app.integration import create_app; " + setup +
+          f"s=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port={port},access_log=False,proxy_headers=False)); "
           "asyncio.run(s.serve(),loop_factory=asyncio.SelectorEventLoop) if sys.platform=='win32' else asyncio.run(s.serve())")
     launch(stack,folder,"api",[sys.executable,"-c",code],env,ROOT/"backend",f"http://127.0.0.1:{port}/api/v1/ready")
     conf=(ROOT/"infrastructure/docker/nginx/nginx.staging.conf").read_text()

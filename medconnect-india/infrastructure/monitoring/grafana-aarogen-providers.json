@@ -1,0 +1,14 @@
+{
+  "title": "AAROGEN Provider & Infrastructure Overview (Config Only)",
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    { "id": 1, "title": "PostgreSQL Up", "type": "stat", "targets": [{ "expr": "aarogen_database_up" }] },
+    { "id": 2, "title": "Redis Up", "type": "stat", "targets": [{ "expr": "aarogen_redis_up" }] },
+    { "id": 3, "title": "Scanner Available", "type": "stat", "targets": [{ "expr": "aarogen_scanner_available" }] },
+    { "id": 4, "title": "Provider Requests by Category", "type": "timeseries", "targets": [{ "expr": "sum by (category) (rate(aarogen_provider_requests_total[5m]))" }] },
+    { "id": 5, "title": "Provider Errors by Category", "type": "timeseries", "targets": [{ "expr": "sum by (category) (rate(aarogen_provider_errors_total[5m]))" }] },
+    { "id": 6, "title": "Callback Rejections", "type": "stat", "targets": [{ "expr": "aarogen_callback_rejections_total" }] },
+    { "id": 7, "title": "Storage / KMS Failures", "type": "stat", "targets": [{ "expr": "aarogen_storage_failures_total" }] }
+  ]
+}
